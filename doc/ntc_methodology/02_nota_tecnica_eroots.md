@@ -13,7 +13,7 @@ Desde REE valoramos muy positivamente los avances arquitectónicos y metodológi
 
 Durante nuestras campañas de pruebas sobre escenarios representativos de interconexión ($\text{TRM} = 400\text{ MW}$, con enlaces en consigna modulable `Pmode 1` y en estatismo angular pasivo `Pmode 3`) y sobre las redes públicas del repositorio, identificamos un conjunto acotado de incidencias entre las dos formulaciones disponibles (`regular` y `strict`), los factores lineales de continua, la librería externa de optimización y los controles expuestos en la interfaz gráfica (GUI).
 
-El propósito de esta nota es compartir de forma clara y reproducible **las correcciones técnicas ya implementadas en la rama propuesta `ntc-finalist-6x`** (§2), presentar después **los resultados de validación** obtenidos tanto en la hora de referencia como en la batería completa de 12 horas estacionales comparando modelos `HvdcLine` y `VSC` (§3), dejar constancia de un punto pendiente menor en el volcado de resultados (§4) y documentar su reproducibilidad completa sobre redes públicas y pruebas automatizadas (§5).
+El propósito de esta nota es compartir de forma clara y reproducible **las correcciones técnicas ya implementadas en nuestro *fork* (`ramferan/VeraGrid`, rama `ntc-finalist-6x`)** (§2), presentar después **los resultados de validación** obtenidos tanto en la hora de referencia como en la batería completa de 12 horas estacionales comparando modelos `HvdcLine` y `VSC` (§3), dejar constancia de un punto pendiente menor en el volcado de resultados (§4) y documentar su reproducibilidad completa sobre redes públicas y pruebas automatizadas (§5).
 
 ---
 
@@ -105,12 +105,14 @@ Las mejoras recogidas a continuación parten directamente de la base actual de V
 * **Problema:** Con objeto de evitar singularidades, se inyectaba una susceptancia artificial $y_s = 0{,}01\text{ p.u.}$ en $B_{\text{bus}}$ sobre enlaces HVDC de consigna fija y convertidores VSC sin estatismo, creando caminos virtuales AC en paralelo a los enlaces de continua y perturbando la matriz PTDF.
 * **Corrección aplicada:** Fijación de $y_s = 0{,}0$ en todo enlace o convertidor que no opere en estatismo angular pasivo (`88d9842f6`).
 
-### 2.14. Nuevos Controles Necesarios en la Interfaz Gráfica (GUI)
+### 2.14. Nuevos Controles Propuestos en la Interfaz Gráfica (GUI)
 * **Ubicación:** `src/VeraGridEngine/Simulations/NTC/ntc_options.py`, `src/VeraGrid/Gui/Main/MainWindow.ui`, `MainWindow.py`, `configuration.py` y `simulations.py`.
-* **Problema:** Faltaban dos controles esenciales para poder reproducir desde pantalla los modos operativos validados: `include_hvdc_exchange_sensitivity` estaba oculto y siempre activo, y `corrective_contingencies` carecía de selector visible.
-* **Corrección aplicada:** Exposición explícita en la GUI de ambos selectores:
-  * `include_hvdc_exchange_sensitivity_checkBox`: permite activar o desactivar la inclusión de sensibilidades de despacho HVDC en el criterio de monitorización (aplicando la unión $\max(|\alpha_{\text{AC}}|, |\alpha_{\text{ACDC}}|)$ en el LP estricto cuando el usuario lo marca).
-  * `corrective_ntc_contingencies_checkBox`: permite conmutar explícitamente entre cálculo preventivo puro y redespacho correctivo post-contingencia.
+* **Necesidad operativa:** Para poder configurar y reproducir desde la interfaz gráfica los distintos modos operativos validados, proponemos incorporar y exponer dos selectores en el panel de opciones NTC:
+  * `include_hvdc_exchange_sensitivity` (nueva opción introducida en esta rama): permite elegir si se incluyen o no las sensibilidades de despacho HVDC/VSC en el criterio de monitorización.
+  * `corrective_contingencies` (ya presente en `OptimalNetTransferCapacityOptions`, aún sin selector en pantalla): permite conmutar explícitamente entre cálculo preventivo puro y redespacho correctivo post-contingencia.
+* **Implementación propuesta:** Adición y cableado en la GUI de ambos selectores:
+  * `include_hvdc_exchange_sensitivity_checkBox`: al activarlo aplica la unión $\max(|\alpha_{\text{AC}}|, |\alpha_{\text{ACDC}}|)$ en el LP estricto; desactivado mantiene el criterio AC clásico.
+  * `corrective_ntc_contingencies_checkBox`: expone directamente `corrective_contingencies` al usuario.
 
 ### 2.15. Configuración por Defecto Recomendada en Opciones y GUI
 * **Ubicación:** `src/VeraGridEngine/Simulations/NTC/ntc_options.py`, `ntc_ts_driver.py` y módulos GUI (`df483d637`).
@@ -133,7 +135,7 @@ Una vez aplicadas todas las correcciones descritas en el apartado anterior sobre
 
 Antes de observar las cifras de la tabla, conviene distinguir las dos bases de código comparadas:
 * **Rama oficial *upstream* (`VeraGrid 6.7.20`):** código base actual del repositorio principal de VeraGrid sin las correcciones de esta propuesta.
-* **Rama propuesta (`ntc-finalist-6x`):** código con las correcciones descritas en la §2.
+* **Rama propuesta en nuestro *fork* (`ramferan/VeraGrid`, rama `ntc-finalist-6x`):** código con las correcciones descritas en la §2.
 
 En esta prueba puntual de diagnóstico todos los enlaces regulados operan en **modo `Pmode 3`** (*angle droop* pasivo, `corrective_contingencies=False`, `include_hvdc_exchange_sensitivity=False`, `skip_generation_limits=True`):
 
@@ -230,7 +232,7 @@ En `src/tests/NTC/test_ntc_strict_formulation.py` (ejecución íntegra sobre red
 
 ## 6. Referencia de Implementación y Conclusión
 
-La implementación completa propuesta para revisión se encuentra consolidada en la rama **`ntc-finalist-6x`** del repositorio `ramferan/VeraGrid`:
+La implementación completa propuesta para revisión se encuentra publicada en nuestro ***fork*** ([`github.com/ramferan/VeraGrid`](https://github.com/ramferan/VeraGrid), rama **`ntc-finalist-6x`**), sin *Pull Request* abierto todavía sobre el repositorio principal para facilitar una revisión previa conjunta:
 
 | Commit | Alcance Principal |
 |---|---|
