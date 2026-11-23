@@ -156,24 +156,24 @@ En esta prueba puntual de diagnóstico todos los enlaces regulados operan en **m
 
 Esta batería verifica tres propiedades conjuntas en 12 horas estacionales representativas del modelo de referencia (`[13, 22, 29, 66, 98, 144, 641, 1813, 3684, 3967, 8056, 8280]`): (1) convergencia óptima y estable del LP sin fallos numéricos en escenarios exportadores e importadores, (2) cumplimiento estricto de todos los límites térmicos en N y N-1 sin variables de holgura ni sobrecargas por encima del 100 % del `rate`, y (3) equivalencia numérica entre la representación clásica `HvdcLine` y la representación detallada mediante convertidores `VSC` + nudos DC + `DcLine` bajo exactamente las mismas opciones (`strict_formulation=True`, `consider_contingencies=True`, `corrective_contingencies=False`, `include_hvdc_exchange_sensitivity=False`, `skip_generation_limits=True`, $\text{TRM}=400\text{ MW}$).
 
-#### Tabla 3.2.a — Validación en Modo `Pmode 3` (Estatismo Angular Pasivo)
+#### Tabla 3.2.a — Validación en 12 Horas (`Pmode 3`): Impacto del Estatismo Pasivo N-1 y Paridad `HvdcLine` ↔ `VSC`
 
-| Hora | Ref. base (sin droop N-1) (MW) | `HvdcLine` `ntc-finalist-6x` (MW) | `VSC` `ntc-finalist-6x` (MW) | Dif. `VSC − HVDC` |
-|---:|---:|---:|---:|---:|
-| **13** | 5.297,0 | **5.726,88** | **5.726,88** | **0,00 MW** |
-| **22** | 6.515,0 | **6.501,15** | **6.501,15** | **0,00 MW** |
-| **29** | 8.853,0 | **8.901,49** | **8.901,49** | **0,00 MW** |
-| **66** | 6.699,0 | **6.734,86** | **6.734,86** | **0,00 MW** |
-| **98** | 8.624,0 | **8.670,33** | **8.670,33** | **0,00 MW** |
-| **144** | 9.010,0 | **9.042,30** | **9.042,30** | **0,00 MW** |
-| **641** | 5.199,0 | **5.224,90** | **5.224,90** | **0,00 MW** |
-| **1813** | 3.759,0 | **3.792,90** | **3.792,90** | **0,00 MW** |
-| **3684** | −3.055,0 | **−3.043,40** | **−3.043,40** | **0,00 MW** |
-| **3967** | 3.433,0 | **3.447,73** | **3.447,73** | **0,00 MW** |
-| **8056** | 9.033,0 | **9.108,12** | **9.108,12** | **0,00 MW** |
-| **8280** | 8.994,0 | **9.063,07** | **9.063,07** | **0,00 MW** |
+| Hora | Ref. base (sin droop N-1) (MW) | `HvdcLine` `ntc-finalist-6x` (MW) | `VSC` `ntc-finalist-6x` (MW) | $\Delta$ vs Ref. (MW) | Dif. `VSC − HVDC` |
+|---:|---:|---:|---:|---:|---:|
+| **13** | 5.297,0 | **5.726,88** | **5.726,88** | +429,88 | **0,00 MW** |
+| **22** | 6.515,0 | **6.501,15** | **6.501,15** | −13,85 | **0,00 MW** |
+| **29** | 8.853,0 | **8.901,49** | **8.901,49** | +48,49 | **0,00 MW** |
+| **66** | 6.699,0 | **6.734,86** | **6.734,86** | +35,86 | **0,00 MW** |
+| **98** | 8.624,0 | **8.670,33** | **8.670,33** | +46,33 | **0,00 MW** |
+| **144** | 9.010,0 | **9.042,30** | **9.042,30** | +32,30 | **0,00 MW** |
+| **641** | 5.199,0 | **5.224,90** | **5.224,90** | +25,90 | **0,00 MW** |
+| **1813** | 3.759,0 | **3.792,90** | **3.792,90** | +33,90 | **0,00 MW** |
+| **3684** | −3.055,0 | **−3.043,40** | **−3.043,40** | +11,60 | **0,00 MW** |
+| **3967** | 3.433,0 | **3.447,73** | **3.447,73** | +14,73 | **0,00 MW** |
+| **8056** | 9.033,0 | **9.108,12** | **9.108,12** | +75,12 | **0,00 MW** |
+| **8280** | 8.994,0 | **9.063,07** | **9.063,07** | +69,07 | **0,00 MW** |
 
-#### Tabla 3.2.b — Validación en Modo `Pmode 1` (Consigna Modulable)
+#### Tabla 3.2.b — Validación en 12 Horas (`Pmode 1`): Consigna Modulable y Paridad `HvdcLine` ↔ `VSC`
 
 | Hora | Ref. base (MW) | `HvdcLine` `ntc-finalist-6x` (MW) | `VSC` `ntc-finalist-6x` (MW) | Dif. `VSC − HVDC` |
 |---:|---:|---:|---:|---:|
