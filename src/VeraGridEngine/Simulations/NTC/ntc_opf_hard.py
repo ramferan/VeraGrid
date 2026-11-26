@@ -20,9 +20,9 @@ physical exchange objective itself.  The hard module must not add it twice.
 """
 from __future__ import annotations
 
-from VeraGridEngine.Simulations.NTC.ntc_opf import get_exchange_proportions
-from VeraGridEngine.Simulations.NTC.ntc_opf_strict import (
+from VeraGridEngine.Simulations.NTC.ntc_opf import (
     get_base_power,
+    get_exchange_proportions,
     get_transfer_power_scaling_per_bus,
 )
 
@@ -114,12 +114,13 @@ def add_linear_injections_formulation_hard(t,
 
 
 def run_linear_ntc_opf_hard(*args, **kwargs):
-    """Run the strict formulation with only the hard injection patched in."""
-    import VeraGridEngine.Simulations.NTC.ntc_opf_strict as strict
+    """Run the unified strict formulation with only the hard injection patched in."""
+    import VeraGridEngine.Simulations.NTC.ntc_opf as ntc_opf
 
-    original = strict.add_linear_injections_formulation
-    strict.add_linear_injections_formulation = add_linear_injections_formulation_hard
+    kwargs.setdefault("consider_slacks", False)
+    original = ntc_opf.add_linear_injections_formulation
+    ntc_opf.add_linear_injections_formulation = add_linear_injections_formulation_hard
     try:
-        return strict.run_linear_ntc_opf_strict(*args, **kwargs)
+        return ntc_opf.run_linear_ntc_opf(*args, **kwargs)
     finally:
-        strict.add_linear_injections_formulation = original
+        ntc_opf.add_linear_injections_formulation = original

@@ -82,7 +82,7 @@ def run_case(grid_path: str, strict: bool, corrective: bool = False, choked_rate
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
         corrective_contingencies=corrective,
-        strict_formulation=strict,
+        consider_slacks=not strict,
         opf_options=gce.OptimalPowerFlowOptions(contingency_groups_used=grid.contingency_groups),
         lin_options=gce.LinearAnalysisOptions()
     )

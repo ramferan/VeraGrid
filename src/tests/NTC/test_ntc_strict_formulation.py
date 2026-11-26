@@ -53,7 +53,7 @@ def test_ntc_ultra_simple() -> None:
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -99,7 +99,7 @@ def test_ntc_ieee_14() -> None:
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -172,7 +172,7 @@ def test_issue_372_1():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -274,7 +274,7 @@ def test_issue_372_2():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -388,7 +388,7 @@ def test_issue_372_3():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -514,7 +514,7 @@ def test_issue_372_4():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -613,7 +613,7 @@ def test_issue_372_5():
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
         corrective_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -738,7 +738,7 @@ def test_ntc_pmode_saturation() -> None:
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -816,7 +816,7 @@ def test_ntc_areas_connected_only_through_hvdc() -> None:
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -883,7 +883,7 @@ def test_ntc_vsc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -938,7 +938,7 @@ def test_ntc_vsc_contingencies():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1026,7 +1026,7 @@ def test_2_node_several_conditions_ntc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1065,7 +1065,7 @@ def test_2_node_several_conditions_ntc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1102,7 +1102,7 @@ def test_2_node_several_conditions_ntc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1141,7 +1141,7 @@ def test_2_node_several_conditions_ntc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1181,7 +1181,7 @@ def test_2_node_several_conditions_ntc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1224,7 +1224,7 @@ def test_hvdc_lines_tests():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=True,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1275,7 +1275,7 @@ def test_activs_2000():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=False,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1304,7 +1304,7 @@ def test_activs_2000():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1389,7 +1389,7 @@ def test_activs_2000_acdc():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1439,7 +1439,7 @@ def test_activs_2000_acdc_ts():
         branch_rating_contribution=1.0,
         monitor_only_ntc_load_rule_branches=False,
         consider_contingencies=True,
-        strict_formulation=True,
+        consider_slacks=False,
         opf_options=opf_options,
         lin_options=lin_options
     )
@@ -1487,7 +1487,7 @@ def test_issue_372_congested_thermal_slacks():
             monitor_only_ntc_load_rule_branches=False,
             consider_contingencies=True,
             corrective_contingencies=corrective,
-            strict_formulation=strict,
+            consider_slacks=not strict,
             opf_options=gce.OptimalPowerFlowOptions(contingency_groups_used=grid.contingency_groups),
             lin_options=gce.LinearAnalysisOptions()
         )
@@ -1505,14 +1505,20 @@ def test_issue_372_congested_thermal_slacks():
     assert np.isclose(reg_ctg_slacks, 9.84, atol=0.1)
     assert np.isclose(float(res_reg_prev.inter_area_flows), 41.06, atol=0.2)
 
-    # 2. Corrective N-1: strict converges cleanly with 0 slack and exact 1:1 area balance
-    grid_corr, res_strict_corr = _run_case(strict=True, corrective=True)
-    assert bool(res_strict_corr.converged[0])
-    assert np.isclose(res_strict_corr.nodal_balance.sum(), 0.0, atol=1e-5)
-    assert float(res_strict_corr.get_total_slack_mw()) < 1e-4
+    # 2. Corrective N-1:
+    #    With unified consider_slacks=False, corrective mode also enforces hard
+    #    contingency limits and honestly reports infeasibility on the 4 MW choke,
+    #    whereas consider_slacks=True absorbs 7.43 MW of contingency slack to reach
+    #    19.63 MW transfer (26.19 MW inter-area).
+    _, res_strict_corr = _run_case(strict=True, corrective=True)
+    assert not bool(res_strict_corr.converged[0])
+
+    grid_corr, res_reg_corr = _run_case(strict=False, corrective=True)
+    assert bool(res_reg_corr.converged[0])
+    assert np.isclose(float(res_reg_corr.get_total_slack_mw()), 7.43, atol=0.1)
     a2_s = np.where(grid_corr.get_bus_area_indices() == 1)[0]
-    assert np.isclose(float(res_strict_corr.dSbus[a2_s].sum()), 19.63, atol=0.1)
-    assert np.isclose(float(res_strict_corr.inter_area_flows), 26.19, atol=0.1)
+    assert np.isclose(float(res_reg_corr.dSbus[a2_s].sum()), 19.63, atol=0.1)
+    assert np.isclose(float(res_reg_corr.inter_area_flows), 26.19, atol=0.1)
 
 
 def test_vsc_pmode3_passive_n1_droop_matches_hvdc() -> None:
@@ -1603,7 +1609,7 @@ def test_vsc_pmode3_passive_n1_droop_matches_hvdc() -> None:
             use_branch_exchange_sensitivity=True,
             consider_contingencies=True,
             corrective_contingencies=False,
-            strict_formulation=True,
+            consider_slacks=False,
             include_hvdc_exchange_sensitivity=False,
             opf_options=gce.OptimalPowerFlowOptions(contingency_groups_used=grid.contingency_groups),
             lin_options=gce.LinearAnalysisOptions(),
@@ -1719,7 +1725,7 @@ def test_vsc_parallel_dcline_pole_outage_matches_hvdc() -> None:
                 use_branch_exchange_sensitivity=True,
                 consider_contingencies=True,
                 corrective_contingencies=False,
-                strict_formulation=True,
+                consider_slacks=False,
                 include_hvdc_exchange_sensitivity=False,
                 opf_options=gce.OptimalPowerFlowOptions(contingency_groups_used=grid.contingency_groups),
                 lin_options=gce.LinearAnalysisOptions(),

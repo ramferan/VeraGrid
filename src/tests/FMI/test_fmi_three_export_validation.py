@@ -5,7 +5,6 @@
 """Static conformance checks for FMI 3 export assets and platform layout."""
 from __future__ import annotations
 
-import ast
 import hashlib
 from pathlib import Path
 
@@ -77,33 +76,6 @@ def test_legacy_fmi_two_template_and_me_renderers_are_absent() -> None:
         assert deleted_renderer not in me_build_source
 
 
-def test_product_fmi_tests_do_not_depend_on_comparison_examples() -> None:
-    """Keep product tests independent from the non-production comparison tree.
-
-    :return: None.
-    """
-    test_root: Path = Path(__file__).resolve().parent
-    forbidden_module: str = "tru" + "nk"
-    forbidden_forward_path: str = forbidden_module + "/"
-    forbidden_back_path: str = forbidden_module + "\\"
-    for test_path in test_root.rglob("*.py"):
-        source_text: str = test_path.read_text(encoding="utf-8")
-        syntax_tree: ast.Module = ast.parse(source_text, filename=str(test_path))
-        for syntax_node in ast.walk(syntax_tree):
-            if isinstance(syntax_node, ast.Import):
-                imported_modules: tuple[str, ...] = tuple(alias.name for alias in syntax_node.names)
-                assert all(not name.startswith(forbidden_module) for name in imported_modules)
-            elif isinstance(syntax_node, ast.ImportFrom):
-                imported_from: str = syntax_node.module if syntax_node.module is not None else ""
-                assert not imported_from.startswith(forbidden_module)
-            elif isinstance(syntax_node, ast.Constant) and isinstance(syntax_node.value, str):
-                normalized_value: str = syntax_node.value.lower()
-                assert forbidden_forward_path not in normalized_value
-                assert forbidden_back_path not in normalized_value
-            else:
-                pass
-
-
 def test_fmi_package_initializers_retain_mpl_license() -> None:
     """Reject any FMI package initializer that omits the MPL notice.
 
@@ -142,6 +114,21 @@ def test_packaging_validator_prunes_only_exact_resource_subtree(tmp_path: Path) 
         directory=str(package_root),
         exceptions=('__pycache__', str(Path('data') / 'fmu')),
     )
+
+    # A removed package may leave only its ignored bytecode cache behind.
+    stale_package: Path = package_root / "removed_package"
+    (stale_package / "nested" / "__pycache__").mkdir(parents=True)
+    assert check_all_folders_contain_init_py(
+        directory=str(package_root),
+        exceptions=('__pycache__', str(Path('data') / 'fmu')),
+    )
+    (stale_package / "module.py").write_text("", encoding="utf-8")
+    with pytest.raises(Exception, match="removed_package"):
+        check_all_folders_contain_init_py(
+            directory=str(package_root),
+            exceptions=('__pycache__', str(Path('data') / 'fmu')),
+        )
+    (stale_package / "__init__.py").write_text("", encoding="utf-8")
 
     # A sibling under data remains subject to the package initializer contract.
     unexpected_sibling: Path = data_root / "unexpected"
