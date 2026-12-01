@@ -9,7 +9,10 @@ from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Topology.admittance_matrices import AdmittanceMatrices, AdmittanceMatricesFast
 from VeraGridEngine.enumerations import BusMode, ShuntControlMode, GeneratorControlMode
 from VeraGridEngine.basic_structures import Vec, IntVec, CxVec
-from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.common_functions import generator_qv_droop
+from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.common_functions import (
+    generator_qv_droop,
+    compute_zip_power,
+)
 
 
 def get_q_increment(V1, V2, k):
@@ -599,6 +602,34 @@ def compute_slack_distribution(Scalc: CxVec, vd: IntVec, bus_installed_power: Ve
         ok = True
     else:
         delta = np.zeros(len(Scalc))
+        ok = False
+
+    return ok, delta
+
+
+def compute_dc_slack_distribution(S0: CxVec,
+                                  I0: CxVec,
+                                  Y0: CxVec,
+                                  bus_installed_power: Vec) -> Tuple[bool, Vec]:
+    """
+    Compute the per-bus active-power correction (in p.u.) that distributes the
+    lossless DC island imbalance proportionally to bus installed power.
+
+    :param S0: Scheduled complex power injections (p.u.)
+    :param I0: Scheduled constant-current injections (p.u.)
+    :param Y0: Scheduled constant-admittance injections (p.u.)
+    :param bus_installed_power: Installed generation power per bus (MVA/MW)
+    :return: (ok, delta_pu) where delta_pu is a real vector in p.u.
+    """
+    Sbus = compute_zip_power(S0, I0, Y0, np.ones(len(S0), dtype=float))
+    imbalance_pu: float = -float(np.sum(Sbus.real))
+    total_installed_power: float = float(np.sum(bus_installed_power))
+
+    if total_installed_power > 0.0:
+        delta: Vec = imbalance_pu * (bus_installed_power / total_installed_power)
+        ok = True
+    else:
+        delta = np.zeros(len(S0), dtype=float)
         ok = False
 
     return ok, delta

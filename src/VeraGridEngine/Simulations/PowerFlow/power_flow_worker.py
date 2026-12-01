@@ -27,7 +27,10 @@ from VeraGridEngine.Topology.simulation_indices import SimulationIndices
 from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Devices.multi_circuit import MultiCircuit
 from VeraGridEngine.Compilers.circuit_to_data import compile_numerical_circuit_at
-from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.discrete_controls import compute_slack_distribution
+from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.discrete_controls import (
+    compute_slack_distribution,
+    compute_dc_slack_distribution,
+)
 from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.static_generator_droop import StaticGeneratorDroop
 from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.shunt_droop import ShuntDroop
 from VeraGridEngine.Devices.Substation.bus import Bus
@@ -257,6 +260,17 @@ def __solve_island_complete_support(nc: NumericalCircuit,
                     theta=np.zeros(nc.nbus)
                 )
 
+                S0_lin: CxVec = S0 + s_hvdc
+                if options.distributed_slack:
+                    ok, delta = compute_dc_slack_distribution(
+                        S0=S0_lin,
+                        I0=I0,
+                        Y0=Y0,
+                        bus_installed_power=nc.bus_data.installed_power
+                    )
+                    if ok:
+                        S0_lin = S0_lin + delta
+
                 solution = pflw.acdc_lin_pf(
                     nc=nc,
                     Bbus=lin_adm.Bbus,
@@ -267,7 +281,7 @@ def __solve_island_complete_support(nc: NumericalCircuit,
                     dc=indices.dc,
                     vd=indices.vd,
                     pv=indices.pv,
-                    S0=S0 + s_hvdc,
+                    S0=S0_lin,
                     I0=I0,
                     Y0=Y0,
                     V0=V0,
@@ -517,12 +531,23 @@ def __solve_island_limited_support(island: NumericalCircuit,
                 Bpqpv = lin_adm.get_Bred(pqpv=indices.no_slack)
                 Bref = lin_adm.get_Bslack(pqpv=indices.no_slack, vd=indices.vd)
 
+                S0_lin: CxVec = Sbase_plus_hvdc
+                if options.distributed_slack:
+                    ok, delta = compute_dc_slack_distribution(
+                        S0=Sbase_plus_hvdc,
+                        I0=I0,
+                        Y0=Y0,
+                        bus_installed_power=island.bus_data.installed_power
+                    )
+                    if ok:
+                        S0_lin = Sbase_plus_hvdc + delta
+
                 solution = pflw.linear_pf(nc=island,
                                           Ybus=adm.Ybus,
                                           Bpqpv=Bpqpv,
                                           Bref=Bref,
                                           Bf=lin_adm.Bf,
-                                          S0=Sbase_plus_hvdc,
+                                          S0=S0_lin,
                                           I0=I0,
                                           Y0=Y0,
                                           V0=V0,
@@ -531,26 +556,6 @@ def __solve_island_limited_support(island: NumericalCircuit,
                                           no_slack=indices.no_slack,
                                           pq=indices.pq,
                                           pv=indices.pv)
-
-                if options.distributed_slack:
-                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc,
-                                                           vd=indices.vd,
-                                                           bus_installed_power=island.bus_data.installed_power)
-                    if ok:
-                        solution = pflw.linear_pf(nc=island,
-                                                  Ybus=adm.Ybus,
-                                                  Bpqpv=Bpqpv,
-                                                  Bref=Bref,
-                                                  Bf=lin_adm.Bf,
-                                                  S0=Sbase_plus_hvdc + delta,
-                                                  I0=I0,
-                                                  Y0=Y0,
-                                                  V0=V0,
-                                                  tau=island.active_branch_data.tap_angle,
-                                                  vd=indices.vd,
-                                                  no_slack=indices.no_slack,
-                                                  pq=indices.pq,
-                                                  pv=indices.pv)
 
                 if solver_idx > 0:
                     # if we get to this solver, the converged tag should not tell me it worked
@@ -572,7 +577,7 @@ def __solve_island_limited_support(island: NumericalCircuit,
                                       vd=indices.vd,
                                       logger=logger)
                 if options.distributed_slack:
-                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc,
+                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc / island.Sbase,
                                                            vd=indices.vd,
                                                            bus_installed_power=island.bus_data.installed_power)
                     if ok:

@@ -8,6 +8,7 @@ import os
 import numpy as np
 
 import VeraGridEngine.api as gce
+from VeraGridEngine.Compilers.circuit_to_data import compile_numerical_circuit_at
 from VeraGridEngine.IO.file_open import FileOpen
 from VeraGridEngine.Simulations.PowerFlow.power_flow_driver import PowerFlowDriver
 from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions, SolverType
@@ -171,3 +172,70 @@ def test_distributed_slack_ieee14_multiple_generators_per_bus() -> None:
     )
     assert distributed_driver.results.battery_p[first_battery_index] > fixed_driver.results.battery_p[first_battery_index]
     assert distributed_driver.results.battery_p[second_battery_index] > fixed_driver.results.battery_p[second_battery_index]
+
+
+def _build_3bus_linear_slack_grid(load_p: float) -> gce.MultiCircuit:
+    """
+    Build a lossless 3-bus triangle grid with non-zero generator Snom to test
+    DC distributed slack.
+    """
+    grid = gce.MultiCircuit(Sbase=100.0)
+    b0 = gce.Bus(name="B0_slack", Vnom=100.0, is_slack=True)
+    b1 = gce.Bus(name="B1_pv", Vnom=100.0, is_slack=False)
+    b2 = gce.Bus(name="B2_pq", Vnom=100.0, is_slack=False)
+    grid.add_bus(b0)
+    grid.add_bus(b1)
+    grid.add_bus(b2)
+
+    grid.add_line(gce.Line(bus_from=b0, bus_to=b1, name="L01", r=0.0, x=0.1, rate=9999.0))
+    grid.add_line(gce.Line(bus_from=b1, bus_to=b2, name="L12", r=0.0, x=0.1, rate=9999.0))
+    grid.add_line(gce.Line(bus_from=b0, bus_to=b2, name="L02", r=0.0, x=0.1, rate=9999.0))
+
+    grid.add_generator(b0, gce.Generator(name="G0", P=50.0, vset=1.0, Snom=100.0))
+    grid.add_generator(b1, gce.Generator(name="G1", P=40.0, vset=1.0, Snom=300.0))
+    grid.add_load(b2, gce.Load(name="L2", P=load_p))
+    return grid
+
+
+def test_linear_pf_distributed_slack_matches_fixed_on_balanced_grid() -> None:
+    """
+    On a balanced lossless grid, SolverType.Linear with distributed_slack=True
+    must match distributed_slack=False (no spurious slack redistribution).
+    """
+    grid = _build_3bus_linear_slack_grid(load_p=90.0)
+
+    drv_fixed = PowerFlowDriver(
+        grid,
+        PowerFlowOptions(solver_type=SolverType.Linear, distributed_slack=False),
+    )
+    drv_fixed.run()
+
+    drv_dist = PowerFlowDriver(
+        grid,
+        PowerFlowOptions(solver_type=SolverType.Linear, distributed_slack=True),
+    )
+    drv_dist.run()
+
+    assert np.allclose(drv_dist.results.Sf.real, drv_fixed.results.Sf.real, atol=1e-9)
+
+
+def test_linear_pf_distributed_slack_shares_imbalance_in_pu() -> None:
+    """
+    With an active-power imbalance, SolverType.Linear + distributed_slack=True
+    must distribute only the imbalance (in p.u.) proportionally to bus installed power.
+    """
+    # Scheduled gen = 50 + 40 = 90 MW, load = 100 MW -> 10 MW shortfall.
+    # Installed power: B0=100, B1=300 (total=400) -> +2.5 MW at B0, +7.5 MW at B1.
+    grid = _build_3bus_linear_slack_grid(load_p=100.0)
+
+    drv_dist = PowerFlowDriver(
+        grid,
+        PowerFlowOptions(solver_type=SolverType.Linear, distributed_slack=True),
+    )
+    drv_dist.run()
+
+    nc = compile_numerical_circuit_at(grid)
+    Cft = (nc.passive_branch_data.Cf - nc.passive_branch_data.Ct).tocsc()
+    nodal_p = Cft.T @ drv_dist.results.Sf.real
+
+    assert np.allclose(nodal_p, np.array([52.5, 47.5, -100.0]), atol=1e-6)
