@@ -154,10 +154,10 @@ def linear_contingency_analysis(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
-            if multi_contingency.causes_islanding:
+            if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                if logger is not None:
+                if logger is not None and t is None:
                     logger.add_warning(
                         "Contingency causes islanding; using DC power flow fallback",
                         value=contingency_group.name
@@ -328,10 +328,10 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
-            if multi_contingency.causes_islanding:
+            if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                if logger is not None:
+                if logger is not None and t is None:
                     logger.add_warning(
                         "Contingency causes islanding; using DC power flow fallback",
                         value=contingency_group.name
