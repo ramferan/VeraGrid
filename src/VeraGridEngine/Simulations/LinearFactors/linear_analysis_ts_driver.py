@@ -134,7 +134,11 @@ class LinearAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
 
                 self.results.S[it, :] = lin.get_corrected_injections(P=Sbus * nc.Sbase)
 
-        rates = self.grid.get_branch_rates()
+        rates = self.grid.get_branch_rates_prof(
+            add_hvdc=False,
+            add_vsc=False,
+            add_switch=True,
+        )[self.time_indices, :]
         self.results.loading = self.results.Sf.real / (rates + 1e-9)
 
         self.toc()

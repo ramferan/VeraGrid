@@ -65,7 +65,7 @@ def linear_pf(nc: NumericalCircuit,
         # Since we have removed the slack nodes, we must account their influence as Injections Bref * Va_ref
         # We also need to account for the effect of the phase shifters (Pps)
         Pps = Bf.T @ (tau + (np.pi / 6.0 * nc.passive_branch_data.vector_group_number))
-        Pinj = Sbus[no_slack].real - (Bref @ Va_ref) * Vm[no_slack] + Pps[no_slack]  # TODO: add G from shunts
+        Pinj = Sbus[no_slack].real - (Bref @ Va_ref) + Pps[no_slack]  # TODO: add G from shunts
 
         # update angles for non-reference buses
         Va[no_slack] = linear_solver(Bpqpv, Pinj)
@@ -483,7 +483,7 @@ def acdc_lin_pf(nc: NumericalCircuit,
     Pps = Bf.T @ phase
 
     Bref = Bbus[:, vd]
-    Pref = (Bref @ Va[vd]) * Vm
+    Pref = Bref @ Va[vd]
 
     # the part of the injections that does not depend on the converters
     P_base = Sbus.real - Pref + Pps
@@ -501,7 +501,7 @@ def acdc_lin_pf(nc: NumericalCircuit,
             # logger.add_error("ACDC PTDF singular matrix. Does each subgrid have a slack?")
             print(e)
 
-            norm_f = 0.0
+            norm_f = 1e20
             Pf = zm
             V = V0
 
@@ -527,7 +527,7 @@ def acdc_lin_pf(nc: NumericalCircuit,
                                            losses_hvdc=np.zeros(nc.nhvdc, dtype=complex),
                                            loading_hvdc=np.zeros(nc.nhvdc, dtype=complex),
                                            norm_f=norm_f,
-                                           converged=True,
+                                           converged=False,
                                            iterations=1,
                                            elapsed=time.time() - start)
 
@@ -599,8 +599,18 @@ def acdc_lin_pf(nc: NumericalCircuit,
 
     loading = Pf / (nc.passive_branch_data.rates + 1e-20)
 
+    # Reconstruct KCL-consistent nodal active power injections (MW)
+    Pcalc = np.zeros(n, dtype=float)
+    np.add.at(Pcalc, nc.passive_branch_data.F, Pf)
+    np.add.at(Pcalc, nc.passive_branch_data.T, -Pf)
+    for m in range(nc.vsc_data.nelm):
+        if nc.vsc_data.active[m]:
+            p_vsc_mw = float(vsc_powers[m]) * nc.Sbase
+            Pcalc[int(nc.vsc_data.F[m])] += p_vsc_mw
+            Pcalc[int(nc.vsc_data.T[m])] -= p_vsc_mw
+
     return NumericPowerFlowResults(V=V,
-                                   Scalc=S0 * nc.Sbase,
+                                   Scalc=Pcalc + 1j * (Sbus.imag * nc.Sbase),
                                    m=nc.active_branch_data.tap_module.copy(),
                                    tau=tau.copy(),
                                    Sf=Pf,

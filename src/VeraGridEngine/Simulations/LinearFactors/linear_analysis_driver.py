@@ -7,8 +7,6 @@ from __future__ import annotations
 import numpy as np
 from typing import Union, TYPE_CHECKING
 
-from numba.cuda.cudadrv.nvvm import nvvm_result
-
 from VeraGridEngine.Devices.multi_circuit import MultiCircuit
 from VeraGridEngine.Compilers.circuit_to_data import compile_numerical_circuit_at
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearAnalysis
@@ -139,8 +137,13 @@ class LinearAnalysisDriver(DriverTemplate):
 
             # Power moved by each converter, following its control mode: a set point, or
             # the P-mode 3 droop law limited by the converter rating.
-            pf_res = multi_island_pf_nc(nc=nc,
-                                        options=PowerFlowOptions(solver_type=SolverType.Linear))
+            pf_res = multi_island_pf_nc(
+                nc=nc,
+                options=PowerFlowOptions(
+                    solver_type=SolverType.Linear,
+                    distributed_slack=self.options.distribute_slack,
+                ),
+            )
             P_vsc = np.real(pf_res.Pfp_vsc)
 
             # The sign is not changed internally and both VSCs and HVDCs are treated as branches

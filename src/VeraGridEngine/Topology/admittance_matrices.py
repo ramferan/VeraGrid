@@ -974,13 +974,13 @@ def compute_linear_admittances(nbr: int,
     :param dc: array of dc Branches indices
     :return: Bbus, Bf
     """
-    b = 1.0 / (X * active * m + 1e-20)  # for ac Branches
+    b = active.astype(float) / (X * m + 1e-20)  # for ac Branches
     b_tt = sp.diags(b)  # This is Bd from the
     Bf = b_tt * Cf - b_tt * Ct
     Bt = -b_tt * Cf + b_tt * Ct
     Bbus = Cf.T * Bf + Ct.T * Bt
 
-    g = 1.0 / (R * active + 1e-20)  # for dc Branches
+    g = active.astype(float) / (R + 1e-20)  # for dc Branches
     g_tt = sp.diags(g)  # This is Bd from the
     Gf = g_tt * Cf - g_tt * Ct
     Gt = -g_tt * Cf + g_tt * Ct

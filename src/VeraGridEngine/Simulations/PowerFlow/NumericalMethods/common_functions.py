@@ -1038,7 +1038,7 @@ def power_flow_post_process_linear(Sbus: CxVec, V: CxVec,
     theta_f = theta[F]
     theta_t = theta[T]
 
-    b = active.astype(float) / (X * tap_module)
+    b = np.where(active != 0, 1.0 / (X * tap_module + 1e-20), 0.0)
     # Pf = calculation_inputs.Bf @ theta - b * calculation_inputs.branch_data.tap_angle
 
     Pf = b * (theta_f - theta_t - tap_angle)

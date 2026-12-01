@@ -1032,7 +1032,10 @@ def compute_phase_shift_terms(nc: NumericalCircuit) -> Tuple[Vec, Vec]:
     tau_injections: Vec = np.zeros(nc.nbus, dtype=float)
 
     for k in range(nc.nbr):
-        tau: float = float(nc.active_branch_data.tap_angle[k])
+        tau: float = (
+            float(nc.active_branch_data.tap_angle[k])
+            + (np.pi / 6.0 * float(nc.passive_branch_data.vector_group_number[k]))
+        )
         x: float = float(nc.passive_branch_data.X[k])
         m: float = float(nc.active_branch_data.tap_module[k])
         is_dc: bool = bool(nc.passive_branch_data.dc[k])
@@ -1323,67 +1326,61 @@ class LinearAnalysis:
         else:
             raise Exception(f'flows has unsupported dimensions: {flows.shape}')
 
+    def _correct_injections_per_island(self, P: Vec | Mat) -> Vec | Mat:
+        """
+        Correct active power injections per electrical island so mismatch never leaks
+        across islands and slackless islands do not raise.
+        """
+        PV = 2
+        SLACK = 3
+        P_eff = np.zeros_like(P, dtype=float)
+        if len(self.islands) == 0:
+            return P_eff
+
+        for island in self.islands:
+            idx = island.bus_data.original_idx
+            if len(idx) == 0:
+                continue
+
+            bt = island.bus_data.bus_types
+            if self.distributed_slack:
+                has_part = bool(np.any((bt == PV) | (bt == SLACK)))
+            else:
+                has_part = bool(np.any(bt == SLACK))
+
+            if not has_part:
+                continue
+
+            if P.ndim == 1:
+                P_eff[idx] = make_corrected_injections(
+                    P=P[idx],
+                    bus_types=bt,
+                    distribute_slack=self.distributed_slack,
+                )
+            else:
+                P_eff[:, idx] = make_corrected_injections_2d(
+                    P=P[:, idx],
+                    bus_types=bt,
+                    distribute_slack=self.distributed_slack,
+                )
+
+        return P_eff
+
     def get_corrected_injections(self, P: Vec) -> Vec:
         """
         This function corrects the original injections to match the PTDF flows
         :param P: Nodal injections
         :return: Corrected nodal injections
         """
-        # # Now we need to recompose the corrected injections
-        # P_eff = np.zeros_like(P, dtype=float)
-        #
-        # # Correction of the injections vector --------------------------------------------------------------------------
-        # for island in self.islands:
-        #
-        #     island_nbus = len(island.bus_data.original_idx)
-        #
-        #     if island_nbus != 0:
-        #         indices = island.get_simulation_indices()
-        #         if self.distributed_slack:
-        #             # We need to apply the distributed slack factors to the injections
-        #
-        #             if island_nbus <= 1:
-        #                 P_eff[island.bus_data.original_idx] = 0.0
-        #             else:
-        #                 # VeraGrid current dP convention:
-        #                 # P_eff_i = P_i - sum(P_j for j != i) / (m - 1)
-        #                 Pi = P[island.bus_data.original_idx]
-        #                 P_eff[island.bus_data.original_idx] = Pi - (Pi.sum() - Pi) / (island_nbus - 1)
-        #         else:
-        #             # We need to compute the slack power injection
-        #             if len(indices.vd) == 1:
-        #
-        #                 slack_local = indices.vd[0]
-        #                 slack_global = island.bus_data.original_idx[slack_local]
-        #                 Pi = P[island.bus_data.original_idx]
-        #
-        #                 # Non-slack buses keep their specified injections.
-        #                 P_eff[island.bus_data.original_idx] = Pi
-        #
-        #                 # The slack bus absorbs the island mismatch.
-        #                 # Equivalent to: P_eff[slack] = -sum(P_non_slack)
-        #                 P_eff[slack_global] -= Pi.sum()
-        #             else:
-        #                 print(f"Expected exactly one slack bus per island, got {len(indices.vd)}")
-        #
-        # return P_eff
-        return make_corrected_injections(
-            P=P,
-            bus_types=self.bus_types,
-            distribute_slack=self.distributed_slack
-        )
+        return self._correct_injections_per_island(P=P)
 
-    def get_corrected_injections2d(self, P: Mat) -> Vec:
+    def get_corrected_injections2d(self, P: Mat) -> Mat:
         """
         This function corrects the original injections to match the PTDF flows
         :param P: Nodal injections
         :return: Corrected nodal injections
         """
-        return make_corrected_injections_2d(
-            P=P,
-            bus_types=self.bus_types,
-            distribute_slack=self.distributed_slack
-        )
+        return self._correct_injections_per_island(P=P)
 
 
 class LinearMultiContingency:
@@ -2772,8 +2769,21 @@ class LinearAnalysisTs:
 
         self._inverse_time_index = {t: i for i, t in enumerate(self.time_indices)}
 
-        # get the states matrix
-        mat: IntMat = grid.get_branch_active_time_array()[self.time_indices, :]
+        # get the states matrix (branch active status plus any varying tap profiles)
+        active_mat: IntMat = grid.get_branch_active_time_array()[self.time_indices, :]
+        state_cols: List[Mat] = [active_mat]
+        for br in grid.get_branches(add_hvdc=False, add_vsc=False, add_switch=True):
+            for prof_attr in ("tap_module_prof", "tap_phase_prof"):
+                prof = getattr(br, prof_attr, None)
+                if prof is not None:
+                    arr = prof.toarray()[self.time_indices]
+                    if arr.size > 0 and np.any(arr != arr[0]):
+                        state_cols.append((np.round(arr.astype(float), 12) + 0.0)[:, None])
+
+        if len(state_cols) == 1:
+            mat: IntMat | Mat = active_mat
+        else:
+            mat = np.hstack([c.astype(float) for c in state_cols])
 
         # analyze how many PTDF's we need to get
         self.groups, self.mapping = find_different_states(mat)
