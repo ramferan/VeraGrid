@@ -201,14 +201,14 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
 
             # Note: Loading is (ncon, nbranch)
             loading_abs = np.abs(res_t.loading)
-            overloading = loading_abs.copy()
+            overloading = loading_abs * nc.passive_branch_data.rates / (nc.passive_branch_data.contingency_rates + 1e-9)
             overloading[overloading <= 1.0] = 0
 
             for k in range(results.ncon):
                 std_dev_counter.update(it, overloading[k, :])
 
             results.max_loading[it, :] = max_abs_per_col(loading_abs)
-            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0)
+            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0, axis=0)
             results.sum_overload[it, :] = overloading.sum(axis=0)
             results.std_dev_overload[it, :] = overloading.std(axis=0)
 
@@ -319,14 +319,14 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
             # Note: Loading is (ncon, nbranch)
 
             loading_abs = np.abs(res_t.loading)
-            overloading = loading_abs.copy()
+            overloading = loading_abs * nc.passive_branch_data.rates / (nc.passive_branch_data.contingency_rates + 1e-9)
             overloading[overloading <= 1.0] = 0
 
             for k in range(results.ncon):
                 std_dev_counter.update(it, overloading[k, :])
 
             results.max_loading[it, :] = max_abs_per_col(loading_abs)
-            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0)
+            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0, axis=0)
             results.sum_overload[it, :] = overloading.sum(axis=0)
             results.std_dev_overload[it, :] = overloading.std(axis=0)
 
@@ -414,6 +414,7 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
 
             # get the corresponding linear analysis
             lin_t = linear.get_linear_analysis_at(t_idx=t)
+            Sbr0_t = lin_t.get_flows(Sbus=Pbus_mat[t, :])
 
             Sbr0, SbrCon, LoadingCon, problems = linear_contingency_scan_numba(
                 nbr=nc.nbr,
@@ -425,10 +426,11 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
                 LODF=lin_t.LODF,
                 mon_idx=mon_idx,
                 single_con_br_idx=single_con_br_idx,
-                single_con_cg_idx=single_con_cg_idx
+                single_con_cg_idx=single_con_cg_idx,
+                Sbr0_in=Sbr0_t,
             )
 
-            results.S[it, :] = np.max(np.abs(Pbus_mat[t, :]))
+            results.S[it, :] = Pbus_mat[t, :]
             results.Sf_base[it, :] = Sbr0
             results.max_flows[it, :] = max_abs_per_col(SbrCon)
 
@@ -442,7 +444,7 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
                 std_dev_counter.update(it, overloading[k, :])
 
             results.max_loading[it, :] = max_abs_per_col(loading_abs)
-            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0)
+            results.overload_count[it, :] = np.count_nonzero(overloading > 1.0, axis=0)
             results.sum_overload[it, :] = overloading.sum(axis=0)
             results.std_dev_overload[it, :] = overloading.std(axis=0)
 

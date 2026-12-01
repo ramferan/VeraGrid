@@ -84,7 +84,11 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
     else:
         PTDF = None
 
-    available_power = nc.generator_data.get_injections_per_bus().real
+    available_power = (
+        nc.bus_data.srap_available_power
+        if np.any(nc.bus_data.srap_available_power > 0)
+        else nc.generator_data.get_injections_per_bus().real
+    )
 
     # for each contingency group
     for ic, contingency_group in enumerate(linear_multiple_contingencies.contingency_groups_used):
@@ -108,39 +112,85 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
                                         V_guess=base_res.voltage,
                                         logger=logger)
 
+            results.converged[ic] = bool(con_pf_res.converged)
             results.Sf[ic, :] = con_pf_res.Sf
             results.Sbus[ic, :] = con_pf_res.Sbus
             results.loading[ic, :] = con_pf_res.loading
             results.voltage[ic, :] = con_pf_res.voltage
-            multi_contingency = linear_multiple_contingencies.multi_contingencies[ic] if options.use_srap else None
 
-            # NOTE: this is accounted for to be in the normal rate base in the analyze method
-            contingency_loadings = np.abs(con_pf_res.Sf / (nc.passive_branch_data.rates + 1e-9))
+            if not con_pf_res.converged:
+                logger.add_error("Contingency power flow did not converge", value=contingency_group.name)
+                if ic == 0:
+                    results.report.report_base_overloads(
+                        t=t_idx,
+                        t_prob=t_prob,
+                        mon_idx=mon_idx,
+                        nc=nc,
+                        base_flow=base_res.Sf,
+                        srap_ratings=nc.passive_branch_data.protection_rates,
+                        F=F,
+                        T=T,
+                        bus_area_indices=bus_area_indices,
+                        area_names=area_names,
+                        con_group_idx=ic,
+                    )
+                results.report.add(
+                    time_index=t_idx if t_idx is not None else 0,
+                    t_prob=t_prob,
+                    mon_idx=-1,
+                    con_group_idx=ic,
+                    area_from="",
+                    area_to="",
+                    base_name="",
+                    contingency_name=contingency_group.name,
+                    base_rating=0.0,
+                    contingency_rating=0.0,
+                    srap_rating=0.0,
+                    base_flow=0.0,
+                    post_contingency_flow=0.0,
+                    post_srap_flow=0.0,
+                    base_loading=0.0,
+                    post_contingency_loading=0.0,
+                    post_srap_loading=0.0,
+                    msg_ov="Power flow did not converge",
+                    msg_srap="SRAP not applicable",
+                    srap_power=0.0,
+                    solved_by_srap=False,
+                )
+            else:
+                multi_contingency = linear_multiple_contingencies.multi_contingencies[ic] if options.use_srap else None
 
-            results.report.analyze(t=t_idx,
-                                   t_prob=t_prob,
-                                   mon_idx=mon_idx,
-                                   nc=nc,
-                                   base_flow=np.abs(base_res.Sf),
-                                   base_loading=np.abs(base_res.loading),
-                                   contingency_flows=np.abs(con_pf_res.Sf),
-                                   contingency_loadings=contingency_loadings,
-                                   contingency_group_idx=ic,
-                                   contingency_group=contingency_group,
-                                   using_srap=options.use_srap,
-                                   srap_ratings=nc.passive_branch_data.protection_rates,
-                                   srap_max_power=options.srap_max_power,
-                                   srap_deadband=options.srap_deadband,
-                                   contingency_deadband=options.contingency_deadband,
-                                   multi_contingency=multi_contingency,
-                                   PTDF=PTDF,
-                                   available_power=available_power,
-                                   srap_used_power=results.srap_used_power,
-                                   F=F,
-                                   T=T,
-                                   bus_area_indices=bus_area_indices,
-                                   area_names=area_names,
-                                   top_n=options.srap_top_n)
+                # NOTE: this is accounted for to be in the normal rate base in the analyze method
+                contingency_loadings = (
+                    np.maximum(np.abs(con_pf_res.Sf), np.abs(con_pf_res.St))
+                    / (nc.passive_branch_data.rates + 1e-9)
+                )
+
+                results.report.analyze(t=t_idx,
+                                       t_prob=t_prob,
+                                       mon_idx=mon_idx,
+                                       nc=nc,
+                                       base_flow=base_res.Sf,
+                                       base_loading=np.abs(base_res.loading),
+                                       contingency_flows=con_pf_res.Sf,
+                                       contingency_loadings=contingency_loadings,
+                                       contingency_group_idx=ic,
+                                       contingency_group=contingency_group,
+                                       using_srap=options.use_srap,
+                                       srap_ratings=nc.passive_branch_data.protection_rates,
+                                       srap_max_power=options.srap_max_power,
+                                       srap_deadband=options.srap_deadband,
+                                       contingency_deadband=options.contingency_deadband,
+                                       srap_revert_to_nominal_rating=options.srap_revert_to_nominal_rating,
+                                       multi_contingency=multi_contingency,
+                                       PTDF=PTDF,
+                                       available_power=available_power,
+                                       srap_used_power=results.srap_used_power,
+                                       F=F,
+                                       T=T,
+                                       bus_area_indices=bus_area_indices,
+                                       area_names=area_names,
+                                       top_n=options.srap_top_n)
         finally:
             nc.set_con_or_ra_status(contingencies, revert=True)
 

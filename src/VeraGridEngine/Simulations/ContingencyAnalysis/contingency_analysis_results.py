@@ -9,7 +9,7 @@ from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Simulations.results_table import ResultsTable
 from VeraGridEngine.Simulations.results_template import ResultsTemplate, ResultsProperty
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingencies_report import ContingencyResultsReport
-from VeraGridEngine.basic_structures import IntVec, StrVec, CxMat, Mat, Vec, CxVec
+from VeraGridEngine.basic_structures import IntVec, StrVec, CxMat, Mat, Vec, CxVec, BoolVec
 from VeraGridEngine.enumerations import StudyResultsType, ResultTypes, DeviceType
 
 
@@ -28,6 +28,7 @@ class ContingencyAnalysisResults(ResultsTemplate):
         ResultsProperty(name='Sf_base', tpe=Vec, old_names=list(), expandable=False),
         ResultsProperty(name='Sf', tpe=CxMat, old_names=list(), expandable=False),
         ResultsProperty(name='loading', tpe=CxMat, old_names=list(), expandable=False),
+        ResultsProperty(name='converged', tpe=BoolVec, old_names=list(), expandable=False),
         ResultsProperty(name='srap_used_power', tpe=Mat, old_names=list(), expandable=False),
         ResultsProperty(name='report', tpe=ContingencyResultsReport, old_names=list(), expandable=False),
     )
@@ -42,6 +43,7 @@ class ContingencyAnalysisResults(ResultsTemplate):
         "Sf_base",
         "Sf",
         "loading",
+        "converged",
         "srap_used_power",
         "report",
     )
@@ -91,6 +93,7 @@ class ContingencyAnalysisResults(ResultsTemplate):
         self.Sf_base: CxVec = np.zeros(nbr, dtype=complex)
         self.Sf: CxMat = np.zeros((ncon, nbr), dtype=complex)
         self.loading: CxMat = np.zeros((ncon, nbr), dtype=complex)
+        self.converged: BoolVec = np.ones(ncon, dtype=bool)
         self.srap_used_power = np.zeros((nbr, nbus), dtype=float)
 
         self.report: ContingencyResultsReport = ContingencyResultsReport()
@@ -200,7 +203,7 @@ class ContingencyAnalysisResults(ResultsTemplate):
         elif result_type == ResultTypes.BranchLoading:
 
             return ResultsTable(
-                data=self.loading.real * 100,
+                data=np.abs(self.loading) * 100,
                 index=index,
                 columns=self.branch_names,
                 title=result_type.value,

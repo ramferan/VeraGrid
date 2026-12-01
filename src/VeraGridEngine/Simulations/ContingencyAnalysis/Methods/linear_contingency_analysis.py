@@ -422,7 +422,8 @@ def linear_contingency_scan_numba(nbr: int,
                                   LODF: Mat,
                                   mon_idx: IntVec,
                                   single_con_br_idx: IntVec,
-                                  single_con_cg_idx: IntVec):
+                                  single_con_cg_idx: IntVec,
+                                  Sbr0_in: Vec | None = None):
     """
     Fast contingency scan using the PTDF
     :param nbr: Number of branches
@@ -435,6 +436,7 @@ def linear_contingency_scan_numba(nbr: int,
     :param mon_idx: Monitored branches
     :param single_con_br_idx: array of single contingency branch indices
     :param single_con_cg_idx: array of the matching contingency groups
+    :param Sbr0_in: Optional precomputed base-case branch flows (nbr, in MW)
     :return: SbrCon(nconn, nbr), LoadingCon(nconn, nbr), problems(..., (m, c))
     """
 
@@ -444,7 +446,10 @@ def linear_contingency_scan_numba(nbr: int,
     LoadingCon = np.zeros((n_con_groups, nbr))
 
     # base flow
-    Sbr0 = np.dot(PTDF, Pbus)
+    if Sbr0_in is None:
+        Sbr0 = np.dot(PTDF, Pbus)
+    else:
+        Sbr0 = Sbr0_in
 
     problems = list()
 
@@ -456,19 +461,18 @@ def linear_contingency_scan_numba(nbr: int,
         # set the base loading
         LoadingCon[:, m] = Sbr0[m] / (rates[m] + 1e-9)
 
-        if abs(Sbr0[m]) <= rates[m]:
-
-            for c, cgi in zip(single_con_br_idx, single_con_cg_idx):  # for each contingency branch
-
-                # contingency flow
-                SbrCon[cgi, m] = Sbr0[m] + LODF[m, c] * Sbr0[c]
-
-                if abs(SbrCon[cgi, m]) > con_rates[m]:
-                    # actually record the loading
-                    LoadingCon[cgi, m] = Sbr0[m] / (con_rates[m] + 1e-9)
-
-                    problems.append((m, c))
-        else:
+        if abs(Sbr0[m]) > rates[m]:
             problems.append((m, -1))
+
+        for c, cgi in zip(single_con_br_idx, single_con_cg_idx):  # for each contingency branch
+
+            # contingency flow
+            SbrCon[cgi, m] = Sbr0[m] + LODF[m, c] * Sbr0[c]
+
+            if abs(SbrCon[cgi, m]) > con_rates[m]:
+                # actually record the post-contingency loading
+                LoadingCon[cgi, m] = SbrCon[cgi, m] / (con_rates[m] + 1e-9)
+
+                problems.append((m, c))
 
     return Sbr0, SbrCon, LoadingCon, problems

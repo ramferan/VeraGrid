@@ -394,6 +394,26 @@ class ContingencyResultsReport:
 
         df = self.get_df(time_array=time_array, time_format=time_format)
 
+        if df.empty:
+            return pd.DataFrame(columns=[
+                "Area 1",
+                "Area 2",
+                "Monitored",
+                "Contingency",
+                "Base rating (MW)",
+                "Contingency rating (MW)",
+                "SRAP rating (MW)",
+                "Overload max (pu)",
+                "Date Overload max",
+                "Overload average weighting time (pu)",
+                "Annual time the Monitored line is overloaded by this contingency (pu)",
+                "Time this line is monitored by any contingency (pu)",
+                "Number of clusters this line is monitored",
+                "Overload average for clusters(pu)",
+                "Standard deviation for clusters(pu)",
+                "Number of clusters with this overload (h)",
+            ])
+
         df["Time idx"] = df["Time idx"].astype(int)
 
         if "Probability cluster" in df.columns:
@@ -411,7 +431,7 @@ class ContingencyResultsReport:
         df["Post-Contingency loading (pu)"] = df["Post-Contingency loading (pu)"].astype(float)
         df["Post-SRAP loading (pu)"] = df["Post-SRAP loading (pu)"].astype(float)
         df["SRAP Power (MW)"] = df["SRAP Power (MW)"].astype(float)
-        df["Solved with SRAP"] = df["Solved with SRAP"].astype(bool)
+        df["Solved with SRAP"] = df["Solved with SRAP"].astype(str).str.lower() == "true"
 
         # If we are analyzing a base case, we report base case
         # If we are analyzing an overload due to a contingency (not in base), we report:
@@ -526,6 +546,57 @@ class ContingencyResultsReport:
             self.add_entry(entry)
         return self
 
+    def report_base_overloads(self,
+                              t: Union[None, int],
+                              t_prob: float,
+                              mon_idx: IntVec,
+                              nc: NumericalCircuit,
+                              base_flow: Vec,
+                              srap_ratings: Vec,
+                              F: IntVec | None = None,
+                              T: IntVec | None = None,
+                              bus_area_indices: IntVec | None = None,
+                              area_names: Vec = None,
+                              con_group_idx: int = 0) -> None:
+        """Record any monitored branches overloaded in the base case."""
+        mon_idx = np.asarray(mon_idx)
+        base_overloaded = mon_idx[
+            np.abs(base_flow[mon_idx]) > nc.passive_branch_data.rates[mon_idx]
+        ]
+
+        for m in base_overloaded:
+            if area_names is None:
+                area_from = ""
+                area_to = ""
+            elif len(area_names):
+                area_from = area_names[bus_area_indices[F[m]]]
+                area_to = area_names[bus_area_indices[T[m]]]
+            else:
+                area_from = ""
+                area_to = ""
+
+            self.add(time_index=t if t is not None else 0,
+                     t_prob=t_prob,
+                     mon_idx=m,
+                     con_group_idx=con_group_idx,
+                     area_from=area_from,
+                     area_to=area_to,
+                     base_name=nc.passive_branch_data.names[m],
+                     contingency_name='Base',
+                     base_rating=nc.passive_branch_data.rates[m],
+                     contingency_rating=nc.passive_branch_data.contingency_rates[m],
+                     srap_rating=srap_ratings[m],
+                     base_flow=abs(base_flow[m]),
+                     post_contingency_flow=0.0,
+                     post_srap_flow=0.0,
+                     base_loading=abs(base_flow[m]) / (nc.passive_branch_data.rates[m] + 1e-9),
+                     post_contingency_loading=0.0,
+                     post_srap_loading=0.0,
+                     msg_ov='Overload not acceptable',
+                     msg_srap='SRAP not applicable',
+                     srap_power=0.0,
+                     solved_by_srap=False)
+
     def analyze(self,
                 t: Union[None, int],
                 t_prob: float,
@@ -587,46 +658,19 @@ class ContingencyResultsReport:
 
         # Reporting base case
         if contingency_group_idx == 0:  # only doing it once per hour
-
-            # Only the branches overloaded in the base case can produce an entry
-            base_overloaded = mon_idx[
-                np.abs(base_flow[mon_idx]) > nc.passive_branch_data.rates[mon_idx]
-            ]
-
-            for m in base_overloaded:
-
-                if area_names is None:
-                    area_from = ""
-                    area_to = ""
-                else:
-                    if len(area_names):
-                        area_from = area_names[bus_area_indices[F[m]]]
-                        area_to = area_names[bus_area_indices[T[m]]]
-                    else:
-                        area_from = ""
-                        area_to = ""
-
-                self.add(time_index=t if t is not None else 0,
-                         t_prob=t_prob,
-                         mon_idx=m,
-                         con_group_idx=contingency_group_idx,
-                         area_from=area_from,
-                         area_to=area_to,
-                         base_name=nc.passive_branch_data.names[m],
-                         contingency_name='Base',
-                         base_rating=nc.passive_branch_data.rates[m],
-                         contingency_rating=nc.passive_branch_data.contingency_rates[m],
-                         srap_rating=srap_ratings[m],
-                         base_flow=abs(base_flow[m]),
-                         post_contingency_flow=0.0,
-                         post_srap_flow=0.0,
-                         base_loading=abs(base_flow[m]) / (nc.passive_branch_data.rates[m] + 1e-9),
-                         post_contingency_loading=0.0,
-                         post_srap_loading=0.0,
-                         msg_ov='Overload not acceptable',
-                         msg_srap='SRAP not applicable',
-                         srap_power=0.0,
-                         solved_by_srap=False)
+            self.report_base_overloads(
+                t=t,
+                t_prob=t_prob,
+                mon_idx=mon_idx,
+                nc=nc,
+                base_flow=base_flow,
+                srap_ratings=srap_ratings,
+                F=F,
+                T=T,
+                bus_area_indices=bus_area_indices,
+                area_names=area_names,
+                con_group_idx=contingency_group_idx,
+            )
 
         # Now evaluating the effect of contingencies.
         # (`affected_by_cont1 and affected_by_cont2 and c_load > 1 and c_flow > b_flow`).
