@@ -541,7 +541,8 @@ def make_jacobian_ptdf(Ybus: sp.csc_matrix,
                        pq: IntVec,
                        pv: IntVec,
                        bus_types: IntVec,
-                       distribute_slack: bool = False) -> Mat:
+                       distribute_slack: bool = False,
+                       bus_installed_power: Vec | None = None) -> Mat:
     """
     Compute the AC-PTDF
     :param Ybus: admittance matrix
@@ -553,6 +554,7 @@ def make_jacobian_ptdf(Ybus: sp.csc_matrix,
     :param pv: array of pv node indices
     :param bus_types: Array of bus types
     :param distribute_slack: distribute slack?
+    :param bus_installed_power: Installed power per bus (MVA/MW) for proportional slack weighting
     :return: AC-PTDF matrix (Branches, buses)
     """
     n = len(V)
@@ -563,13 +565,11 @@ def make_jacobian_ptdf(Ybus: sp.csc_matrix,
     # compute the Jacobian
     J = AC_jacobian(Ybus, V, pvpq, pq)
 
-    # if distribute_slack:
-    #     dP: Mat = np.ones((n, n)) * (-1 / (n - 1))
-    #     for i in range(n):
-    #         dP[i, i] = 1.0
-    # else:
-    #     dP = np.eye(n, n)
-    dP = make_dP_from_bus_types(bus_types=bus_types, distribute_slack=distribute_slack)
+    dP = make_dP_from_bus_types(
+        bus_types=bus_types,
+        distribute_slack=distribute_slack,
+        bus_installed_power=bus_installed_power,
+    )
 
     # compose the compatible array (the Q increments are considered zero
     dQ = np.zeros((npq, n))
@@ -589,8 +589,41 @@ def make_jacobian_ptdf(Ybus: sp.csc_matrix,
     return PTDF
 
 
-@nb.jit(cache=True)
-def make_dP_from_bus_types(bus_types: IntVec, distribute_slack: bool) -> Mat:
+def _compute_distributed_slack_weights(
+        bus_types: IntVec,
+        bus_installed_power: Vec | None = None,
+) -> Vec:
+    """
+    Compute normalized distributed-slack participation weights per bus.
+    Matches PowerFlow's ``compute_dc_slack_distribution`` when positive
+    ``bus_installed_power`` is available, falling back to equal weights
+    across PV + Slack buses otherwise.
+    """
+    PV = 2
+    SLACK = 3
+    n = bus_types.shape[0]
+
+    if bus_installed_power is not None and len(bus_installed_power) == n:
+        ip = np.maximum(np.asarray(bus_installed_power, dtype=np.float64), 0.0)
+        total = float(np.sum(ip))
+        if total > 0.0:
+            return ip / total
+
+    mask = (bus_types == PV) | (bus_types == SLACK)
+    n_participating = int(np.count_nonzero(mask))
+    if n_participating == 0:
+        raise ValueError("No PV or Slack buses found for distributed slack")
+
+    w = np.zeros(n, dtype=np.float64)
+    w[mask] = 1.0 / n_participating
+    return w
+
+
+def make_dP_from_bus_types(
+        bus_types: IntVec,
+        distribute_slack: bool,
+        bus_installed_power: Vec | None = None,
+) -> Mat:
     """
     Build the dP / Dij matrix used to modify the PTDF.
 
@@ -600,153 +633,99 @@ def make_dP_from_bus_types(bus_types: IntVec, distribute_slack: bool) -> Mat:
         3 -> Slack
 
     If distribute_slack=True:
-        The balancing injection is distributed equally among PV + Slack buses.
+        The balancing injection is weighted proportionally to ``bus_installed_power``
+        (falling back to equal weights among PV + Slack buses when total installed power is 0).
 
-        P_eff = dP @ P
-        P_eff = P - w * sum(P)
+        P_eff = dP @ P = P - w * sum(P)
 
     If distribute_slack=False:
         Return identity, preserving the current single-slack PTDF behavior.
     """
-
-    PQ = 1
-    PV = 2
-    SLACK = 3
-
     n = bus_types.shape[0]
-
-    # Start with identity
-    dP = np.zeros((n, n), dtype=np.float64)
-
-    for i in range(n):
-        dP[i, i] = 1.0
+    dP = np.eye(n, dtype=np.float64)
 
     if not distribute_slack:
         return dP
 
-    # Count participating buses: PV + Slack
-    n_participating = 0
-
-    for i in range(n):
-        if bus_types[i] == PV or bus_types[i] == SLACK:
-            n_participating += 1
-
-    if n_participating == 0:
-        raise ValueError("No PV or Slack buses found for distributed slack")
-
-    share = 1.0 / n_participating
-
-    # dP = I - w * 1^T
-    #
-    # Since w_i = share for PV/Slack buses and zero for PQ buses,
-    # only the rows of PV/Slack buses are modified.
-    for i in range(n):
-        if bus_types[i] == PV or bus_types[i] == SLACK:
-            for j in range(n):
-                dP[i, j] -= share
-
+    w = _compute_distributed_slack_weights(
+        bus_types=bus_types,
+        bus_installed_power=bus_installed_power,
+    )
+    dP -= w[:, None]
     return dP
 
 
-@nb.jit(cache=True)
-def make_corrected_injections(P: Vec, bus_types: IntVec, distribute_slack: bool) -> Vec:
+def make_corrected_injections(
+        P: Vec,
+        bus_types: IntVec,
+        distribute_slack: bool,
+        bus_installed_power: Vec | None = None,
+) -> Vec:
     """
     Compute the effective active-power injection vector used for KCL checks.
 
     If distribute_slack=True:
-        mismatch is shared equally among PV + Slack buses.
+        mismatch is weighted proportionally to ``bus_installed_power`` (or equally
+        among PV + Slack buses when installed power is unavailable / zero).
 
     If distribute_slack=False:
         mismatch is assigned only to the Slack bus or buses.
     """
-
-    PQ = 1
-    PV = 2
     SLACK = 3
+    P_eff = np.array(P, dtype=np.float64, copy=True)
+    mismatch = float(np.sum(P_eff))
 
-    n = P.shape[0]
+    if distribute_slack:
+        w = _compute_distributed_slack_weights(
+            bus_types=bus_types,
+            bus_installed_power=bus_installed_power,
+        )
+        P_eff -= w * mismatch
+        return P_eff
 
-    P_eff = P.copy()
-
-    mismatch = 0.0
-
-    for i in range(n):
-        mismatch += P[i]
-
-    n_participating = 0
-
-    for i in range(n):
-        if distribute_slack:
-            if bus_types[i] == PV or bus_types[i] == SLACK:
-                n_participating += 1
-        else:
-            if bus_types[i] == SLACK:
-                n_participating += 1
-
-    if n_participating == 0:
+    slack_mask = bus_types == SLACK
+    n_slack = int(np.count_nonzero(slack_mask))
+    if n_slack == 0:
         raise ValueError("No slack-participating buses found")
 
-    share = mismatch / n_participating
-
-    for i in range(n):
-        if distribute_slack:
-            if bus_types[i] == PV or bus_types[i] == SLACK:
-                P_eff[i] -= share
-        else:
-            if bus_types[i] == SLACK:
-                P_eff[i] -= share
-
+    P_eff[slack_mask] -= mismatch / n_slack
     return P_eff
 
 
-@nb.jit(cache=True)
-def make_corrected_injections_2d(P: Mat, bus_types: IntVec, distribute_slack: bool) -> Mat:
+def make_corrected_injections_2d(
+        P: Mat,
+        bus_types: IntVec,
+        distribute_slack: bool,
+        bus_installed_power: Vec | None = None,
+) -> Mat:
     """
-    Compute the effective active-power injection vector used for KCL checks.
+    Compute the effective active-power injection matrix used for KCL checks.
 
     If distribute_slack=True:
-        mismatch is shared equally among PV + Slack buses.
+        mismatch is weighted proportionally to ``bus_installed_power`` (or equally
+        among PV + Slack buses when installed power is unavailable / zero).
 
     If distribute_slack=False:
         mismatch is assigned only to the Slack bus or buses.
     """
-
-    PQ = 1
-    PV = 2
     SLACK = 3
+    P_eff = np.array(P, dtype=np.float64, copy=True)
+    mismatch = np.sum(P_eff, axis=1)
 
-    nt, n = P.shape
+    if distribute_slack:
+        w = _compute_distributed_slack_weights(
+            bus_types=bus_types,
+            bus_installed_power=bus_installed_power,
+        )
+        P_eff -= np.outer(mismatch, w)
+        return P_eff
 
-    P_eff = P.copy()
-
-    n_participating = 0
-    for i in range(n):
-        if distribute_slack:
-            if bus_types[i] == PV or bus_types[i] == SLACK:
-                n_participating += 1
-        else:
-            if bus_types[i] == SLACK:
-                n_participating += 1
-
-    if n_participating == 0:
+    slack_mask = bus_types == SLACK
+    n_slack = int(np.count_nonzero(slack_mask))
+    if n_slack == 0:
         raise ValueError("No slack-participating buses found")
 
-    mismatch = np.zeros(nt)
-
-    for t in range(nt):
-        for i in range(n):
-            mismatch[t] += P[t, i]
-
-        share = mismatch[t] / n_participating
-
-        for i in range(n):
-            if distribute_slack:
-                if bus_types[i] == PV or bus_types[i] == SLACK:
-                    P_eff[t, i] -= share
-            else:
-                if bus_types[i] == SLACK:
-                    P_eff[t, i] -= share
-
+    P_eff[:, slack_mask] -= (mismatch / n_slack)[:, None]
     return P_eff
 
 
@@ -754,7 +733,8 @@ def make_ptdf(Bpqpv: sp.csc_matrix,
               Bf: sp.csc_matrix,
               no_slack: IntVec,
               bus_types: IntVec,
-              distribute_slack: bool = True) -> Mat:
+              distribute_slack: bool = True,
+              bus_installed_power: Vec | None = None) -> Mat:
     """
     Build the PTDF matrix
     :param Bpqpv: DC-linear susceptance matrix already sliced
@@ -762,18 +742,17 @@ def make_ptdf(Bpqpv: sp.csc_matrix,
     :param no_slack: array of sorted pq and pv node indices
     :param bus_types: array of bus types
     :param distribute_slack: distribute the slack?
+    :param bus_installed_power: Installed power per bus (MVA/MW) for proportional slack weighting
     :return: PTDF matrix. It is a full matrix of dimensions Branches x buses
     """
 
     n = Bf.shape[1]  # number of buses
 
-    # if distribute_slack:
-    #     dP: Mat = np.ones((n, n)) * (-1 / (n - 1))
-    #     for i in range(n):
-    #         dP[i, i] = 1.0
-    # else:
-    #     dP: Mat = np.eye(n, n)
-    dP = make_dP_from_bus_types(bus_types=bus_types, distribute_slack=distribute_slack)
+    dP = make_dP_from_bus_types(
+        bus_types=bus_types,
+        distribute_slack=distribute_slack,
+        bus_installed_power=bus_installed_power,
+    )
 
     # solve for change in voltage angles
     dTheta = np.zeros((n, n))
@@ -897,11 +876,11 @@ def make_acdc_ptdf(nc: NumericalCircuit,
             else:
                 no_slack.append(i)
 
-    # if distribute_slack:
-    #     dP: Mat = np.eye(n) - 1.0 / n
-    # else:
-    #     dP = np.eye(n, n)
-    dP = make_dP_from_bus_types(bus_types=bus_types, distribute_slack=distribute_slack)
+    dP = make_dP_from_bus_types(
+        bus_types=bus_types,
+        distribute_slack=distribute_slack,
+        bus_installed_power=nc.bus_data.installed_power,
+    )
 
     Ared = A[no_slack, :][:, no_slack]
     Pred = dP[no_slack, :]
@@ -1157,7 +1136,8 @@ class LinearAnalysis:
                                     pq=indices.pq,
                                     pv=indices.pv,
                                     bus_types=island.bus_data.bus_types,
-                                    distribute_slack=distributed_slack
+                                    distribute_slack=distributed_slack,
+                                    bus_installed_power=island.bus_data.installed_power,
                                 )
                             else:
                                 adml = island.get_linear_admittance_matrices(indices=indices)
@@ -1169,7 +1149,8 @@ class LinearAnalysis:
                                     Bf=adml.Bf,
                                     no_slack=indices.no_slack,
                                     bus_types=island.bus_data.bus_types,
-                                    distribute_slack=distributed_slack
+                                    distribute_slack=distributed_slack,
+                                    bus_installed_power=island.bus_data.installed_power,
                                 )
 
                         # store maybe for later
@@ -1331,7 +1312,6 @@ class LinearAnalysis:
         Correct active power injections per electrical island so mismatch never leaks
         across islands and slackless islands do not raise.
         """
-        PV = 2
         SLACK = 3
         P_eff = np.zeros_like(P, dtype=float)
         if len(self.islands) == 0:
@@ -1343,12 +1323,7 @@ class LinearAnalysis:
                 continue
 
             bt = island.bus_data.bus_types
-            if self.distributed_slack:
-                has_part = bool(np.any((bt == PV) | (bt == SLACK)))
-            else:
-                has_part = bool(np.any(bt == SLACK))
-
-            if not has_part:
+            if not bool(np.any(bt == SLACK)):
                 continue
 
             if P.ndim == 1:
@@ -1356,12 +1331,14 @@ class LinearAnalysis:
                     P=P[idx],
                     bus_types=bt,
                     distribute_slack=self.distributed_slack,
+                    bus_installed_power=island.bus_data.installed_power,
                 )
             else:
                 P_eff[:, idx] = make_corrected_injections_2d(
                     P=P[:, idx],
                     bus_types=bt,
                     distribute_slack=self.distributed_slack,
+                    bus_installed_power=island.bus_data.installed_power,
                 )
 
         return P_eff

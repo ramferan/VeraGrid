@@ -5,6 +5,10 @@
 import numpy as np
 import pandas as pd
 import VeraGridEngine.api as gce
+from VeraGridEngine.Simulations.LinearFactors.linear_analysis import (
+    make_corrected_injections,
+    make_dP_from_bus_types,
+)
 from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.common_functions import (
     power_flow_post_process_linear,
 )
@@ -13,7 +17,12 @@ from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.linearized_power_flow
     linear_pf,
 )
 from VeraGridEngine.Simulations.PowerFlow.power_flow_worker import multi_island_pf_nc
-from VeraGridEngine.enumerations import GeneratorControlMode, SolverType
+from VeraGridEngine.enumerations import (
+    ContingencyMethod,
+    ContingencyOperationTypes,
+    GeneratorControlMode,
+    SolverType,
+)
 
 
 def test_inactive_branch_linear_admittances_and_post_process_zero_x():
@@ -381,3 +390,83 @@ def test_distributed_slack_gen_p_uses_p_and_powell_uses_hvdc():
     assert res_nr.converged and res_pw.converged
     np.testing.assert_allclose(res_pw.Sf.real, res_nr.Sf.real, atol=1e-5)
     np.testing.assert_allclose(res_pw.voltage, res_nr.voltage, atol=1e-6)
+
+
+def test_linear_analysis_distributed_slack_matches_dc_pf_by_installed_power():
+    """
+    On an imbalanced grid with unequal generator Snom, LinearAnalysis and
+    ContingencyAnalysis(Linear) with distributed_slack=True must weight slack
+    redistribution by bus installed_power identically to PowerFlow(Linear).
+    """
+    grid = gce.MultiCircuit(Sbase=100.0)
+    b0 = gce.Bus("B0_slack", Vnom=100.0, is_slack=True)
+    b1 = gce.Bus("B1_pv", Vnom=100.0)
+    b2 = gce.Bus("B2_pq", Vnom=100.0)
+    for b in (b0, b1, b2):
+        grid.add_bus(b)
+
+    l01 = gce.Line(b0, b1, name="L01", r=0.0, x=0.1, rate=9999.0)
+    l12 = gce.Line(b1, b2, name="L12", r=0.0, x=0.1, rate=9999.0)
+    l02 = gce.Line(b0, b2, name="L02", r=0.0, x=0.1, rate=9999.0)
+    for br in (l01, l12, l02):
+        grid.add_line(br)
+
+    # Scheduled gen = 50 + 40 = 90 MW, load = 100 MW -> 10 MW shortfall
+    # Snom: B0=100, B1=300 (ratio 1:3) -> +2.5 MW on B0, +7.5 MW on B1
+    grid.add_generator(b0, gce.Generator("G0", P=50.0, vset=1.0, Snom=100.0))
+    grid.add_generator(b1, gce.Generator("G1", P=40.0, vset=1.0, Snom=300.0))
+    grid.add_load(b2, gce.Load("L2", P=100.0))
+
+    cg = gce.ContingencyGroup("Trip_L12")
+    grid.add_contingency_group(cg)
+    grid.add_contingency(
+        gce.Contingency(device=l12, prop=ContingencyOperationTypes.Active, value=0, group=cg)
+    )
+
+    pf_drv = gce.PowerFlowDriver(
+        grid,
+        gce.PowerFlowOptions(solver_type=SolverType.Linear, distributed_slack=True),
+    )
+    pf_drv.run()
+
+    lin_drv = gce.LinearAnalysisDriver(
+        grid,
+        gce.LinearAnalysisOptions(distribute_slack=True),
+    )
+    lin_drv.run()
+
+    np.testing.assert_allclose(lin_drv.results.Sf.real, pf_drv.results.Sf.real, atol=1e-7)
+    # B0 effective P = 50 + 2.5 = 52.5, B1 effective P = 40 + 7.5 = 47.5, B2 = -100.0
+    np.testing.assert_allclose(lin_drv.results.Sbus.real, [52.5, 47.5, -100.0], atol=1e-7)
+
+    ca_drv = gce.ContingencyAnalysisDriver(
+        grid,
+        gce.ContingencyAnalysisOptions(
+            contingency_method=ContingencyMethod.Linear,
+            pf_options=gce.PowerFlowOptions(solver_type=SolverType.Linear, distributed_slack=True),
+            lin_options=gce.LinearAnalysisOptions(distribute_slack=True),
+        ),
+    )
+    ca_drv.run()
+    np.testing.assert_allclose(ca_drv.results.Sf_base.real, pf_drv.results.Sf.real, atol=1e-7)
+
+
+def test_distributed_slack_weights_fallback_when_installed_power_zero():
+    """
+    When bus_installed_power is all zeros or None, make_dP_from_bus_types and
+    make_corrected_injections must fall back to equal PV + Slack sharing.
+    """
+    bus_types = np.array([3, 2, 1], dtype=int)  # Slack, PV, PQ
+    dP_none = make_dP_from_bus_types(bus_types=bus_types, distribute_slack=True, bus_installed_power=None)
+    dP_zero = make_dP_from_bus_types(
+        bus_types=bus_types, distribute_slack=True, bus_installed_power=np.zeros(3)
+    )
+    np.testing.assert_allclose(dP_none, dP_zero, atol=1e-12)
+    expected_dP = np.eye(3) - np.array([[0.5], [0.5], [0.0]])
+    np.testing.assert_allclose(dP_none, expected_dP, atol=1e-12)
+
+    P = np.array([50.0, 40.0, -100.0])  # mismatch = -10 -> +5 on Slack, +5 on PV
+    P_eff = make_corrected_injections(
+        P=P, bus_types=bus_types, distribute_slack=True, bus_installed_power=np.zeros(3)
+    )
+    np.testing.assert_allclose(P_eff, [55.0, 45.0, -100.0], atol=1e-12)
