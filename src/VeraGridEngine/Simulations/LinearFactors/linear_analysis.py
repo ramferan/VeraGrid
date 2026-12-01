@@ -1411,6 +1411,10 @@ class LinearMultiContingency:
         "vsc_rates",
         "vsc_df",
         "causes_islanding",
+        "needs_dc_pf_fallback",
+        "island_cut_indices",
+        "island_cut_factors",
+        "island_zero_branches",
         "enabled",
     )
 
@@ -1436,7 +1440,11 @@ class LinearMultiContingency:
                  vsc_droop_factors: Mat | None = None,
                  vsc_rates: Vec | None = None,
                  vsc_df: Mat | None = None,
-                 causes_islanding: bool = False):
+                 causes_islanding: bool = False,
+                 needs_dc_pf_fallback: bool = False,
+                 island_cut_indices: IntVec | None = None,
+                 island_cut_factors: sp.csc_matrix | None = None,
+                 island_zero_branches: IntVec | None = None):
         """
         Linear multi contingency object
         :param branch_indices: contingency branch indices.
@@ -1525,6 +1533,10 @@ class LinearMultiContingency:
         self.vsc_rates: Vec | None = vsc_rates
         self.vsc_df: Mat | None = vsc_df
         self.causes_islanding: bool = causes_islanding
+        self.needs_dc_pf_fallback: bool = needs_dc_pf_fallback
+        self.island_cut_indices: IntVec | None = island_cut_indices
+        self.island_cut_factors: sp.csc_matrix | None = island_cut_factors
+        self.island_zero_branches: IntVec | None = island_zero_branches
 
         self.enabled: bool = True
 
@@ -1550,6 +1562,30 @@ class LinearMultiContingency:
         :param Sbase: Base power (MVA) when inputs are in MW (1.0 when inputs are in p.u.)
         :return: New flows (nbranch)
         """
+
+        if self.island_cut_indices is not None and self.island_cut_factors is not None:
+            flow = base_branches_flow.copy()
+            cut_flows = base_branches_flow[self.island_cut_indices]
+            flow += self.island_cut_factors @ cut_flows
+
+            if (self.hvdc_droop_factors is not None and hvdc_flow is not None
+                    and self.hvdc_rates is not None and self.hvdc_df is not None):
+                dh_droop = self.hvdc_droop_factors @ cut_flows
+                hvdc_rates_scaled = self.hvdc_rates * Sbase
+                h_post = np.clip(hvdc_flow + dh_droop, -hvdc_rates_scaled, hvdc_rates_scaled)
+                flow += self.hvdc_df @ (h_post - hvdc_flow)
+
+            if (self.vsc_droop_factors is not None and vsc_flow is not None
+                    and self.vsc_rates is not None and self.vsc_df is not None):
+                dv_droop = self.vsc_droop_factors @ cut_flows
+                vsc_rates_scaled = self.vsc_rates * Sbase
+                v_post = np.clip(vsc_flow + dv_droop, -vsc_rates_scaled, vsc_rates_scaled)
+                flow += self.vsc_df @ (v_post - vsc_flow)
+
+            if self.island_zero_branches is not None:
+                flow[self.island_zero_branches] = 0.0
+
+            return flow
 
         flow = base_branches_flow.copy()
 
@@ -2101,6 +2137,220 @@ def _solve_dc_corridor_rating_pu(dc_ref: int,
     return cap
 
 
+def _build_analytical_islanding_operator(
+        lin: LinearAnalysis,
+        nc: NumericalCircuit | None,
+        eff_br_idx: IntVec,
+        has_extra_outages: bool,
+        F_all: IntVec,
+        T_all: IntVec,
+        adj_passive: List[List[Tuple[int, int]]],
+        hvdc_vsc_buses: set[int],
+        bus_has_gen: BoolVec,
+        bus_to_island: IntVec,
+        island_slack_bus: List[int],
+        island_buses_list: List[IntVec],
+        droop_data: DroopCouplingData | None,
+        has_h_p3: bool,
+        has_v_p3: bool,
+        ptdf_threshold: float,
+) -> Tuple[bool, bool, IntVec | None, sp.csc_matrix | None, IntVec | None, Mat | None, Mat | None]:
+    """
+    Build an exact linear boundary-injection operator for islanding contingencies
+    whose disconnected component contains no live multi-bus generation island.
+
+    :return: (causes_islanding, needs_dc_pf_fallback, cut_indices, cut_factors,
+              zero_branches, hvdc_droop_factors, vsc_droop_factors)
+    """
+    fallback = (True, True, None, None, None, None, None)
+
+    if nc is None or len(eff_br_idx) == 0 or has_extra_outages:
+        return fallback
+
+    eff_list: List[int] = [int(b) for b in eff_br_idx]
+    if not any(bool(nc.passive_branch_data.active[b]) for b in eff_list):
+        return (False, False, None, None, None, None, None)
+
+    isl_ids = {int(bus_to_island[int(F_all[b])]) for b in eff_list} | {
+        int(bus_to_island[int(T_all[b])]) for b in eff_list
+    }
+    if len(isl_ids) != 1:
+        return fallback
+
+    isl = next(iter(isl_ids))
+    if isl < 0:
+        return fallback
+
+    slack_bus = island_slack_bus[isl]
+    if slack_bus < 0:
+        return fallback
+
+    if len(eff_list) == 1:
+        c0 = eff_list[0]
+        f_c = int(F_all[c0])
+        t_c = int(T_all[c0])
+        if f_c == t_c:
+            return (False, False, None, None, None, None, None)
+
+        vis_f: set[int] = {f_c}
+        vis_t: set[int] = {t_c}
+        q_f: deque[int] = deque([f_c])
+        q_t: deque[int] = deque([t_c])
+
+        while q_f and q_t:
+            cur_f = q_f.popleft()
+            for nb_b, br_b in adj_passive[cur_f]:
+                if br_b != c0 and nb_b not in vis_f:
+                    if nb_b in vis_t:
+                        return (False, False, None, None, None, None, None)
+                    vis_f.add(nb_b)
+                    q_f.append(nb_b)
+
+            cur_t = q_t.popleft()
+            for nb_b, br_b in adj_passive[cur_t]:
+                if br_b != c0 and nb_b not in vis_t:
+                    if nb_b in vis_f:
+                        return (False, False, None, None, None, None, None)
+                    vis_t.add(nb_b)
+                    q_t.append(nb_b)
+
+        smaller_side = vis_f if not q_f else vis_t
+        if slack_bus in smaller_side:
+            disc_buses = set(int(b) for b in island_buses_list[isl]) - smaller_side
+        else:
+            disc_buses = smaller_side
+    else:
+        eff_set = set(eff_list)
+        visited: set[int] = {slack_bus}
+        queue: deque[int] = deque([slack_bus])
+        while queue:
+            cur = queue.popleft()
+            for nb_b, br_b in adj_passive[cur]:
+                if br_b not in eff_set and nb_b not in visited:
+                    visited.add(nb_b)
+                    queue.append(nb_b)
+        disc_buses = set(int(b) for b in island_buses_list[isl]) - visited
+
+    if len(disc_buses) == 0:
+        return (False, False, None, None, None, None, None)
+
+    if any(b in hvdc_vsc_buses for b in disc_buses):
+        return fallback
+
+    eff_set = set(eff_list)
+    for b in eff_set:
+        f_b = int(F_all[b])
+        t_b = int(T_all[b])
+        if (f_b not in disc_buses) and (t_b not in disc_buses):
+            # Outage includes another branch inside the surviving island
+            return fallback
+
+    disc_internal_brs: set[int] = set()
+    cut_branches_set: set[int] = set()
+    for b_d in disc_buses:
+        for nb_b, br_b in adj_passive[b_d]:
+            if nb_b in disc_buses:
+                disc_internal_brs.add(br_b)
+            elif br_b in eff_set:
+                cut_branches_set.add(br_b)
+
+    if len(disc_internal_brs) > 0 and any(bool(bus_has_gen[b_d]) for b_d in disc_buses):
+        # Disconnected component is a live multi-bus island with internal generation & branches
+        return fallback
+
+    if len(cut_branches_set) == 0:
+        return fallback
+
+    c0_buses = [int(b) for b in island_buses_list[isl] if int(b) not in disc_buses]
+    if len(c0_buses) == 0 or slack_bus not in c0_buses:
+        return fallback
+
+    c0_arr = np.array(c0_buses, dtype=int)
+    w_surv: Vec | None = None
+    ptdf_w_surv: Vec | None = None
+    if lin.distributed_slack:
+        bt_c0 = nc.bus_data.bus_types[c0_arr]
+        part_mask = (bt_c0 == 2) | (bt_c0 == 3)
+        n_part = int(np.count_nonzero(part_mask))
+        if n_part == 0:
+            return fallback
+        w_surv = np.zeros(len(c0_arr), dtype=float)
+        w_surv[part_mask] = 1.0 / n_part
+        ptdf_w_surv = lin.PTDF[:, c0_arr] @ w_surv
+
+    cut_indices = np.array(sorted(cut_branches_set), dtype=int)
+    zero_branches = np.array(sorted(eff_set | disc_internal_brs), dtype=int)
+
+    cols: List[Vec] = list()
+    u_nodes: List[int] = list()
+    signs: List[float] = list()
+    for c_br in cut_indices:
+        c_int = int(c_br)
+        f_c = int(F_all[c_int])
+        t_c = int(T_all[c_int])
+        if f_c not in disc_buses:
+            u = f_c
+            s_c = 1.0
+        else:
+            u = t_c
+            s_c = -1.0
+
+        u_nodes.append(u)
+        signs.append(s_c)
+        if ptdf_w_surv is not None:
+            col = s_c * (lin.PTDF[:, u] - ptdf_w_surv)
+        else:
+            col = s_c * lin.PTDF[:, u].copy()
+        col[zero_branches] = 0.0
+        cols.append(col)
+
+    island_cut_factors = dense_to_csc(mat=np.column_stack(cols), threshold=ptdf_threshold)
+
+    island_hvdc_droop: Mat | None = None
+    island_vsc_droop: Mat | None = None
+    if droop_data is not None and (has_h_p3 or has_v_p3):
+        if (droop_data.droop_phi_meas is None
+                or droop_data.droop_Z0 is None
+                or droop_data.droop_K_p3 is None):
+            return fallback
+
+        hp3_idx = droop_data.hvdc_p3_idx
+        vp3_idx = droop_data.vsc_p3_idx
+        n_hp3 = len(hp3_idx)
+        n_vp3 = len(vp3_idx)
+        n_p3 = n_hp3 + n_vp3
+        n_cut = len(cut_indices)
+        phi_m = droop_data.droop_phi_meas
+        phi_w: Vec | float = (w_surv @ phi_m[c0_arr, :]) if w_surv is not None else 0.0
+        loop_mat = np.eye(n_p3) + droop_data.droop_K_p3 @ droop_data.droop_Z0
+
+        droop_mat_h = np.zeros((len(droop_data.hvdc_active_pmode3), n_cut), dtype=float)
+        droop_mat_v = np.zeros((len(droop_data.vsc_active_pmode3), n_cut), dtype=float)
+        for pos_c, (u, s_c) in enumerate(zip(u_nodes, signs)):
+            dtheta_open = s_c * (phi_m[u, :] - phi_w)
+            g_open = droop_data.droop_K_p3 @ dtheta_open
+            g_closed = np.linalg.solve(loop_mat, g_open)
+            if n_hp3 > 0:
+                droop_mat_h[hp3_idx, pos_c] = g_closed[:n_hp3]
+            if n_vp3 > 0:
+                droop_mat_v[vp3_idx, pos_c] = g_closed[n_hp3:]
+
+        if has_h_p3:
+            island_hvdc_droop = droop_mat_h
+        if has_v_p3:
+            island_vsc_droop = droop_mat_v
+
+    return (
+        True,
+        False,
+        cut_indices,
+        island_cut_factors,
+        zero_branches,
+        island_hvdc_droop,
+        island_vsc_droop,
+    )
+
+
 class LinearMultiContingencies:
     """
     LinearMultiContingencies
@@ -2199,6 +2449,52 @@ class LinearMultiContingencies:
             vsc_active: BoolVec = nc.vsc_data.active.astype(bool)
             vsc_raw_rates_pu: Vec = nc.vsc_data.rates / nc.Sbase
             has_dc_subgrid_info: bool = bool(translate_dc_line_outages and np.any(branch_is_dc))
+
+            # Precompute graph structures once per topological state for O(1)/fast islanding classification
+            F_all: IntVec = nc.passive_branch_data.F
+            T_all: IntVec = nc.passive_branch_data.T
+            n_bus_nc: int = nc.nbus
+            adj_passive: List[List[Tuple[int, int]]] = [[] for _ in range(n_bus_nc)]
+            for b_i_act in np.flatnonzero(branch_active):
+                b_int_act = int(b_i_act)
+                f_b = int(F_all[b_int_act])
+                t_b = int(T_all[b_int_act])
+                adj_passive[f_b].append((t_b, b_int_act))
+                adj_passive[t_b].append((f_b, b_int_act))
+
+            hvdc_vsc_buses: set[int] = set()
+            for h_i_act in np.flatnonzero(nc.hvdc_data.active):
+                h_int_act = int(h_i_act)
+                hvdc_vsc_buses.add(int(nc.hvdc_data.F[h_int_act]))
+                hvdc_vsc_buses.add(int(nc.hvdc_data.T[h_int_act]))
+            for v_i_act in np.flatnonzero(vsc_active):
+                v_int_act = int(v_i_act)
+                hvdc_vsc_buses.add(int(nc.vsc_data.F[v_int_act]))
+                hvdc_vsc_buses.add(int(nc.vsc_data.T[v_int_act]))
+
+            bus_has_gen: BoolVec = (
+                (nc.bus_data.installed_power > 0.0)
+                | (nc.bus_data.bus_types == 2)
+                | (nc.bus_data.bus_types == 3)
+            )
+            for gen_arr_act, gen_bus_idx in (
+                (nc.generator_data.active, nc.generator_data.bus_idx),
+                (nc.battery_data.active, nc.battery_data.bus_idx),
+            ):
+                for g_pos in np.flatnonzero(gen_arr_act):
+                    gb = int(gen_bus_idx[int(g_pos)])
+                    if gb >= 0:
+                        bus_has_gen[gb] = True
+
+            bus_to_island: IntVec = np.full(n_bus_nc, -1, dtype=int)
+            island_slack_bus: List[int] = list()
+            island_buses_list: List[IntVec] = list()
+            for isl_i, isl_nc in enumerate(lin.islands):
+                orig_b = isl_nc.bus_data.original_idx
+                bus_to_island[orig_b] = isl_i
+                sl_local = np.flatnonzero(isl_nc.bus_data.bus_types == 3)
+                island_slack_bus.append(int(orig_b[sl_local[0]]) if len(sl_local) == 1 else -1)
+                island_buses_list.append(orig_b)
         else:
             droop_data = None
             branch_is_dc = np.zeros(lin.PTDF.shape[0], dtype=bool)
@@ -2206,6 +2502,14 @@ class LinearMultiContingencies:
             vsc_active = np.zeros(0, dtype=bool)
             vsc_raw_rates_pu = np.zeros(0, dtype=float)
             has_dc_subgrid_info = False
+            F_all = np.zeros(0, dtype=int)
+            T_all = np.zeros(0, dtype=int)
+            adj_passive = list()
+            hvdc_vsc_buses = set()
+            bus_has_gen = np.zeros(0, dtype=bool)
+            bus_to_island = np.zeros(0, dtype=int)
+            island_slack_bus = list()
+            island_buses_list = list()
 
         # Precompute active DC subgrids so DcLine outages can be translated into converter run-back + AC spillover
         # and direct single-VSC outages can balance both AC terminals of a 2-terminal DC corridor.
@@ -2677,6 +2981,50 @@ class LinearMultiContingencies:
                 vsc_rates_arg = None
                 vsc_df_arg = None
 
+            needs_dc_pf_fallback: bool = False
+            island_cut_indices: IntVec | None = None
+            island_cut_factors: sp.csc_matrix | None = None
+            island_zero_branches: IntVec | None = None
+
+            if causes_islanding:
+                op_result = _build_analytical_islanding_operator(
+                    lin=lin,
+                    nc=nc,
+                    eff_br_idx=eff_br_idx,
+                    has_extra_outages=(
+                        len(contingency_indices.bus_contingency_indices) > 0
+                        or len(contingency_indices.hvdc_contingency_indices) > 0
+                        or len(contingency_indices.vsc_contingency_indices) > 0
+                        or len(handled_dc_br) > 0
+                    ),
+                    F_all=F_all,
+                    T_all=T_all,
+                    adj_passive=adj_passive,
+                    hvdc_vsc_buses=hvdc_vsc_buses,
+                    bus_has_gen=bus_has_gen,
+                    bus_to_island=bus_to_island,
+                    island_slack_bus=island_slack_bus,
+                    island_buses_list=island_buses_list,
+                    droop_data=droop_data,
+                    has_h_p3=has_h_p3,
+                    has_v_p3=has_v_p3,
+                    ptdf_threshold=ptdf_threshold,
+                )
+                (
+                    causes_islanding,
+                    needs_dc_pf_fallback,
+                    island_cut_indices,
+                    island_cut_factors,
+                    island_zero_branches,
+                    island_hvdc_droop,
+                    island_vsc_droop,
+                ) = op_result
+                if island_cut_indices is not None:
+                    if island_hvdc_droop is not None:
+                        hvdc_droop_factors = island_hvdc_droop
+                    if island_vsc_droop is not None:
+                        vsc_droop_factors = island_vsc_droop
+
             # append values
             self.multi_contingencies.append(
                 LinearMultiContingency(
@@ -2702,6 +3050,10 @@ class LinearMultiContingencies:
                     vsc_rates=vsc_rates_arg,
                     vsc_df=vsc_df_arg,
                     causes_islanding=causes_islanding,
+                    needs_dc_pf_fallback=needs_dc_pf_fallback,
+                    island_cut_indices=island_cut_indices,
+                    island_cut_factors=island_cut_factors,
+                    island_zero_branches=island_zero_branches,
                 )
             )
 
@@ -2769,7 +3121,7 @@ class LinearAnalysisTs:
 
         self._inverse_time_index = {t: i for i, t in enumerate(self.time_indices)}
 
-        # get the states matrix (branch active status plus any varying tap profiles)
+        # get the states matrix (branch active status plus varying tap/HVDC/VSC profiles)
         active_mat: IntMat = grid.get_branch_active_time_array()[self.time_indices, :]
         state_cols: List[Mat] = [active_mat]
         for br in grid.get_branches(add_hvdc=False, add_vsc=False, add_switch=True):
@@ -2779,6 +3131,13 @@ class LinearAnalysisTs:
                     arr = prof.toarray()[self.time_indices]
                     if arr.size > 0 and np.any(arr != arr[0]):
                         state_cols.append((np.round(arr.astype(float), 12) + 0.0)[:, None])
+
+        for dc_dev in (*grid.hvdc_lines, *grid.vsc_devices):
+            prof = getattr(dc_dev, "active_prof", None)
+            if prof is not None:
+                arr = prof.toarray()[self.time_indices]
+                if arr.size > 0 and np.any(arr != arr[0]):
+                    state_cols.append(arr.astype(float)[:, None])
 
         if len(state_cols) == 1:
             mat: IntMat | Mat = active_mat
@@ -2793,8 +3152,9 @@ class LinearAnalysisTs:
 
         # compile the linear analysis for the different time steps
         for t_idx, list_of_represented_time_steps in self.groups.items():
-            # Compile the snapshot
-            nc = compile_numerical_circuit_at(circuit=grid, t_idx=t_idx)
+            # Map relative state index back to the circuit's global time index
+            actual_t_idx: int = int(self.time_indices[t_idx])
+            nc = compile_numerical_circuit_at(circuit=grid, t_idx=actual_t_idx)
 
             # Linear analysis (PTDF & LODF)
             lin = LinearAnalysis(nc=nc,
