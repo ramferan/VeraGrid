@@ -269,6 +269,7 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
             distributed_slack=self.options.lin_options.distribute_slack,
             correct_values=self.options.lin_options.correct_values,
             use_jacobian_ptdf=self.options.lin_options.use_jacobian_ptdf,
+            converters_as_setpoint=True,
             time_indices=self.time_indices,
             contingency_groups_used=contingency_groups_used,
             ptdf_threshold=self.options.lin_options.ptdf_threshold,

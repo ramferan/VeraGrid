@@ -1526,15 +1526,17 @@ class LinearMultiContingency:
 
     def get_contingency_flows(self,
                               base_branches_flow: Vec,
-                              injections: Vec,
+                              injections: Vec | None,
                               hvdc_flow: Vec | None = None,
-                              vsc_flow: Vec | None = None) -> Vec:
+                              vsc_flow: Vec | None = None,
+                              Sbase: float = 1.0) -> Vec:
         """
         Get contingency flows
         :param base_branches_flow: Base branch flows (nbranch)
         :param injections: Bus injections increments (nbus)
         :param hvdc_flow: Base HvdcLine flows (n_hvdc)
         :param vsc_flow: Base Vsc flows (n_vsc)
+        :param Sbase: Base power (MVA) when inputs are in MW (1.0 when inputs are in p.u.)
         :return: New flows (nbranch)
         """
 
@@ -1548,26 +1550,28 @@ class LinearMultiContingency:
             # projected onto the post-contingency network: cDF = DF + MLODF * DF[br_con, :].
             if self.hvdc_droop_factors is not None and hvdc_flow is not None and self.hvdc_rates is not None and self.hvdc_df is not None:
                 dh_droop = self.hvdc_droop_factors @ base_branches_flow[self.branch_indices]
-                h_post = np.clip(hvdc_flow + dh_droop, -self.hvdc_rates, self.hvdc_rates)
+                hvdc_rates_scaled = self.hvdc_rates * Sbase
+                h_post = np.clip(hvdc_flow + dh_droop, -hvdc_rates_scaled, hvdc_rates_scaled)
                 delta_h = h_post - hvdc_flow
                 flow += self.hvdc_df @ delta_h
                 flow += self.mlodf_factors @ (self.hvdc_df[self.branch_indices, :] @ delta_h)
 
             if self.vsc_droop_factors is not None and vsc_flow is not None and self.vsc_rates is not None and self.vsc_df is not None:
                 dv_droop = self.vsc_droop_factors @ base_branches_flow[self.branch_indices]
-                v_post = np.clip(vsc_flow + dv_droop, -self.vsc_rates, self.vsc_rates)
+                vsc_rates_scaled = self.vsc_rates * Sbase
+                v_post = np.clip(vsc_flow + dv_droop, -vsc_rates_scaled, vsc_rates_scaled)
                 delta_v = v_post - vsc_flow
                 flow += self.vsc_df @ delta_v
                 flow += self.mlodf_factors @ (self.vsc_df[self.branch_indices, :] @ delta_v)
 
         if len(self.hvdc_indices) and hvdc_flow is not None:
             h_flows = hvdc_flow[self.hvdc_indices]
-            h_loss = np.maximum(0.0, np.abs(h_flows) - self.hvdc_surviving_rates) * np.sign(h_flows)
+            h_loss = np.maximum(0.0, np.abs(h_flows) - self.hvdc_surviving_rates * Sbase) * np.sign(h_flows)
             flow += self.hvdc_odf @ h_loss
 
         if len(self.vsc_indices) and vsc_flow is not None:
             v_flows = vsc_flow[self.vsc_indices]
-            v_loss = np.maximum(0.0, np.abs(v_flows) - self.vsc_surviving_rates) * np.sign(v_flows)
+            v_loss = np.maximum(0.0, np.abs(v_flows) - self.vsc_surviving_rates * Sbase) * np.sign(v_flows)
             flow += self.vsc_odf @ v_loss
 
         if len(self.bus_indices) and injections is not None:
@@ -2193,9 +2197,11 @@ class LinearMultiContingencies:
             has_dc_subgrid_info = False
 
         # Precompute active DC subgrids so DcLine outages can be translated into converter run-back + AC spillover
+        # and direct single-VSC outages can balance both AC terminals of a 2-terminal DC corridor.
         dc_br_to_comp: Dict[int, int] = dict()
         dc_comp_records: Dict[int, Tuple[List[int], List[int]]] = dict()
-        if has_dc_subgrid_info and nc is not None and droop_data is not None:
+        vsc_to_comp: Dict[int, int] = dict()
+        if nc is not None and droop_data is not None:
             dc_labels: IntVec = droop_data.dc_comp_labels
             act_dc_branches: IntVec = np.flatnonzero(branch_is_dc & branch_active)
             comp_dc_brs: Dict[int, List[int]] = dict()
@@ -2215,6 +2221,7 @@ class LinearMultiContingencies:
                 dc_b, ac_b, _ = get_vsc_dc_ac_buses_and_sign(v_int, nc)
                 if dc_b >= 0 and ac_b >= 0:
                     comp_r_v: int = int(dc_labels[dc_b])
+                    vsc_to_comp[v_int] = comp_r_v
                     v_group: List[int] | None = comp_vscs.get(comp_r_v, None)
                     if v_group is None:
                         comp_vscs[comp_r_v] = [v_int]
@@ -2223,12 +2230,9 @@ class LinearMultiContingencies:
                 else:
                     pass
 
-            for r, dc_list in comp_dc_brs.items():
-                v_list_r: List[int] | None = comp_vscs.get(r, None)
-                if v_list_r is None:
-                    v_list_r = list()
-                else:
-                    pass
+            for r in set(comp_dc_brs.keys()) | set(comp_vscs.keys()):
+                dc_list = comp_dc_brs.get(r, list())
+                v_list_r = comp_vscs.get(r, list())
                 dc_comp_records[r] = (v_list_r, dc_list)
         else:
             pass
@@ -2422,12 +2426,37 @@ class LinearMultiContingencies:
                     compensated_ptdf_factors = sp.csc_matrix(([], [], [0]), shape=(lin.LODF.shape[0], 0))
 
             # compute the hvdc and vsc contingency distribution factor matrices
-            hvdc_odf: sp.csc_matrix = dense_to_csc(
-                mat=lin.HvdcODF[:, contingency_indices.hvdc_contingency_indices],
-                threshold=lodf_threshold
-            )
+            if len(eff_br_idx) > 0 and len(contingency_indices.hvdc_contingency_indices) > 0:
+                h_odf_mat: Mat = lin.HvdcODF[:, contingency_indices.hvdc_contingency_indices]
+                h_odf_mat = h_odf_mat + (mlodf_factors @ h_odf_mat[eff_br_idx, :])
+                hvdc_odf: sp.csc_matrix = dense_to_csc(mat=h_odf_mat, threshold=lodf_threshold)
+            else:
+                hvdc_odf = dense_to_csc(
+                    mat=lin.HvdcODF[:, contingency_indices.hvdc_contingency_indices],
+                    threshold=lodf_threshold
+                )
+
+            vsc_con_idx: IntVec = contingency_indices.vsc_contingency_indices
+            vsc_odf_mat: Mat = lin.VscODF[:, vsc_con_idx].copy()
+            if nc is not None and len(vsc_con_idx) > 0:
+                vsc_con_set: set[int] = set(int(x) for x in vsc_con_idx)
+                for pos_v_col, v_raw in enumerate(vsc_con_idx):
+                    v_int_col: int = int(v_raw)
+                    comp_r_col: int | None = vsc_to_comp.get(v_int_col, None)
+                    if comp_r_col is not None:
+                        rec_col = dc_comp_records.get(comp_r_col, None)
+                        if rec_col is not None and len(rec_col[0]) == 2:
+                            partner_v = rec_col[0][1] if rec_col[0][0] == v_int_col else rec_col[0][0]
+                            if partner_v not in vsc_con_set:
+                                _, ac_v, sgn_v = get_vsc_dc_ac_buses_and_sign(v_int_col, nc)
+                                _, ac_partner, _ = get_vsc_dc_ac_buses_and_sign(partner_v, nc)
+                                if ac_v >= 0 and ac_partner >= 0:
+                                    ac_odf_col = sgn_v * (lin.PTDF[:, ac_partner] - lin.PTDF[:, ac_v])
+                                    vsc_odf_mat[~branch_is_dc, pos_v_col] = ac_odf_col[~branch_is_dc]
+                if len(eff_br_idx) > 0:
+                    vsc_odf_mat = vsc_odf_mat + (mlodf_factors @ vsc_odf_mat[eff_br_idx, :])
             vsc_odf: sp.csc_matrix = dense_to_csc(
-                mat=lin.VscODF[:, contingency_indices.vsc_contingency_indices],
+                mat=vsc_odf_mat,
                 threshold=lodf_threshold
             )
 
@@ -2695,7 +2724,8 @@ class LinearAnalysisTs:
                  ptdf_threshold: float = 1e-4,
                  lodf_threshold: float = 1e-4,
                  compute_multi_contingencies: bool = True,
-                 use_jacobian_ptdf: bool = False):
+                 use_jacobian_ptdf: bool = False,
+                 converters_as_setpoint: bool = False):
         """
         Constructor
         :param grid: MultiCircuit instance
@@ -2707,6 +2737,7 @@ class LinearAnalysisTs:
         :param lodf_threshold: threshold for LODF's to be converted to sparse
         :param compute_multi_contingencies: also pre-compute the LinearMultiContingencies
         :param use_jacobian_ptdf: use the AC Jacobian PTDF implementation?
+        :param converters_as_setpoint: build the AC-DC PTDF with converters treated as setpoints
         """
 
         if not grid.has_time_series:
@@ -2734,6 +2765,7 @@ class LinearAnalysisTs:
             lin = LinearAnalysis(nc=nc,
                                  distributed_slack=distributed_slack,
                                  correct_values=correct_values,
+                                 converters_as_setpoint=converters_as_setpoint,
                                  use_jacobian_ptdf=use_jacobian_ptdf)
 
             self._linear_analysis[t_idx] = lin
@@ -2748,7 +2780,8 @@ class LinearAnalysisTs:
                 linear_multiple_contingencies.compute(
                     lin=lin,
                     ptdf_threshold=ptdf_threshold,
-                    lodf_threshold=lodf_threshold
+                    lodf_threshold=lodf_threshold,
+                    nc=nc
                 )
 
                 self._linear_multi_contingencies[t_idx] = linear_multiple_contingencies

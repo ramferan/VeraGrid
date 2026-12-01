@@ -167,27 +167,26 @@ class ContingencyAnalysisDriver(DriverTemplate):
                     nc=nc,
                     distributed_slack=self.options.lin_options.distribute_slack,
                     correct_values=self.options.lin_options.correct_values,
+                    converters_as_setpoint=True,
                     use_jacobian_ptdf=self.options.lin_options.use_jacobian_ptdf,
                     logger=self.logger
                 )
 
-                # "smart" Contingency factors
-                linear_multiple_contingencies = LinearMultiContingencies(
-                    grid=self.grid,
-                    contingency_groups_used=self.options.contingency_groups
-                    if self.options.contingency_groups is not None else self.grid.contingency_groups
-                )
-                linear_multiple_contingencies.compute(
-                    lin=lin,
-                    ptdf_threshold=self.options.lin_options.ptdf_threshold,
-                    lodf_threshold=self.options.lin_options.lodf_threshold
-                )
+                # "smart" Contingency factors (reuse precomputed if already populated)
+                n_groups = len(self.linear_multiple_contingencies.contingency_groups_used)
+                if len(self.linear_multiple_contingencies.multi_contingencies) != n_groups:
+                    self.linear_multiple_contingencies.compute(
+                        lin=lin,
+                        ptdf_threshold=self.options.lin_options.ptdf_threshold,
+                        lodf_threshold=self.options.lin_options.lodf_threshold,
+                        nc=nc
+                    )
 
                 self.results = linear_contingency_analysis(
                     nc=nc,
                     options=self.options,
                     linear_analysis=lin,
-                    linear_multiple_contingencies=linear_multiple_contingencies,
+                    linear_multiple_contingencies=self.linear_multiple_contingencies,
                     area_names=area_names,
                     bus_area_indices=np.array(bus_area_indices, dtype=int),
                     F=F,

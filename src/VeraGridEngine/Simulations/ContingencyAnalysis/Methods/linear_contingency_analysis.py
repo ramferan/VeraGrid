@@ -15,24 +15,25 @@ from VeraGridEngine.basic_structures import Logger, CxVec, IntVec, StrVec, Mat, 
 from VeraGridEngine.enumerations import SolverType
 
 
-def _compute_linear_base_flows(nc: NumericalCircuit,
+def _compute_linear_base_state(nc: NumericalCircuit,
                                options: ContingencyAnalysisOptions,
-                               linear_analysis: LinearAnalysis) -> Vec:
+                               linear_analysis: LinearAnalysis) -> tuple[Vec, Vec | None, Vec | None]:
     """
-    Compute the DC base-case branch active power flows (MW) consistently
-    with LinearAnalysisDriver / linear power flow.
+    Compute the DC base-case branch flows, HVDC flows, and VSC powers (MW)
+    consistently with LinearAnalysisDriver / linear power flow.
 
     :param nc: NumericalCircuit
     :param options: ContingencyAnalysisOptions
     :param linear_analysis: Precomputed LinearAnalysis
-    :return: Branch active power flows (MW)
+    :return: Tuple of (branch_flows_mw, hvdc_flows_mw, vsc_powers_mw)
     """
     if nc.vsc_data.nelm > 0:
         # Solve the linear AC/DC power flow directly so VSC P-mode 3 droop,
         # converter saturation, and DC subgrids are modelled without
         # double-counting droop admittances in linear_analysis.PTDF.
         base_res = multi_island_pf_nc(nc=nc, options=options.pf_options)
-        return base_res.Sf.real
+        hvdc_flow = base_res.Pf_hvdc.real if nc.nhvdc > 0 else None
+        return base_res.Sf.real, hvdc_flow, base_res.Pfp_vsc.real
 
     # Pure AC (+ optional HVDC) fast path re-using the precomputed PTDF/HvdcDF.
     Sbus: Vec = nc.get_linear_power_injections().real  # MW (includes ZIP at 1.0 p.u.)
@@ -45,7 +46,27 @@ def _compute_linear_base_flows(nc: NumericalCircuit,
     else:
         P_hvdc = None
 
-    return linear_analysis.get_flows(Sbus=Sbus, P_hvdc=P_hvdc)
+    return linear_analysis.get_flows(Sbus=Sbus, P_hvdc=P_hvdc), P_hvdc, None
+
+
+def _compute_linear_base_flows(nc: NumericalCircuit,
+                               options: ContingencyAnalysisOptions,
+                               linear_analysis: LinearAnalysis) -> Vec:
+    """
+    Compute the DC base-case branch active power flows (MW) consistently
+    with LinearAnalysisDriver / linear power flow.
+
+    :param nc: NumericalCircuit
+    :param options: ContingencyAnalysisOptions
+    :param linear_analysis: Precomputed LinearAnalysis
+    :return: Branch active power flows (MW)
+    """
+    flows_n, _, _ = _compute_linear_base_state(
+        nc=nc,
+        options=options,
+        linear_analysis=linear_analysis,
+    )
+    return flows_n
 
 
 def linear_contingency_analysis(nc: NumericalCircuit,
@@ -99,7 +120,7 @@ def linear_contingency_analysis(nc: NumericalCircuit,
 
     # run 0
     if options.pf_options.solver_type == SolverType.Linear:
-        flows_n = _compute_linear_base_flows(
+        flows_n, hvdc_flow, vsc_flow = _compute_linear_base_state(
             nc=nc,
             options=options,
             linear_analysis=linear_analysis
@@ -109,6 +130,8 @@ def linear_contingency_analysis(nc: NumericalCircuit,
         # Run a proper base power flow
         base_res = multi_island_pf_nc(nc=nc, options=options.pf_options)
         flows_n = base_res.Sf.real
+        hvdc_flow = base_res.Pf_hvdc.real if nc.nhvdc > 0 else None
+        vsc_flow = base_res.Pfp_vsc.real if nc.nvsc > 0 else None
         results.Sf_base = base_res.Sf
 
     # get the contingency branch indices
@@ -133,7 +156,13 @@ def linear_contingency_analysis(nc: NumericalCircuit,
             else:
                 injections = None
 
-            c_flow = multi_contingency.get_contingency_flows(base_branches_flow=flows_n, injections=injections)
+            c_flow = multi_contingency.get_contingency_flows(
+                base_branches_flow=flows_n,
+                injections=injections,
+                hvdc_flow=hvdc_flow,
+                vsc_flow=vsc_flow,
+                Sbase=nc.Sbase,
+            )
 
             # NOTE: this is accounted for to be in the normal rate base in the analyze method
             c_loading = c_flow / (nc.passive_branch_data.rates + 1e-9)
@@ -233,15 +262,17 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
     linear_analysis = LinearAnalysis(nc=nc,
                                      distributed_slack=options.lin_options.distribute_slack,
                                      correct_values=options.lin_options.correct_values,
+                                     converters_as_setpoint=True,
                                      use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf)
 
     linear_multiple_contingencies.compute(lin=linear_analysis,
                                           ptdf_threshold=options.lin_options.ptdf_threshold,
-                                          lodf_threshold=options.lin_options.lodf_threshold)
+                                          lodf_threshold=options.lin_options.lodf_threshold,
+                                          nc=nc)
 
     # run 0
     if options.pf_options.solver_type == SolverType.Linear:
-        flows_n = _compute_linear_base_flows(
+        flows_n, hvdc_flow, vsc_flow = _compute_linear_base_state(
             nc=nc,
             options=options,
             linear_analysis=linear_analysis
@@ -251,6 +282,8 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
         # Run a proper base power flow
         base_res = multi_island_pf_nc(nc=nc, options=options.pf_options)
         flows_n = base_res.Sf.real
+        hvdc_flow = base_res.Pf_hvdc.real if nc.nhvdc > 0 else None
+        vsc_flow = base_res.Pfp_vsc.real if nc.nvsc > 0 else None
         results.Sf_base = base_res.Sf
 
     # get the contingency branch indices
@@ -275,7 +308,13 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
             else:
                 injections = None
 
-            c_flow = multi_contingency.get_contingency_flows(base_branches_flow=flows_n, injections=injections)
+            c_flow = multi_contingency.get_contingency_flows(
+                base_branches_flow=flows_n,
+                injections=injections,
+                hvdc_flow=hvdc_flow,
+                vsc_flow=vsc_flow,
+                Sbase=nc.Sbase,
+            )
 
             # NOTE: this is accounted for to be in the normal rate base in the analyze method
             c_loading = c_flow / (nc.passive_branch_data.rates + 1e-9)

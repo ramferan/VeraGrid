@@ -287,6 +287,10 @@ def __solve_island_complete_support(nc: NumericalCircuit,
                     V0=V0,
                     tau=nc.active_branch_data.tap_angle
                 )
+                solution.Sf_hvdc = -pf_hvdc * nc.Sbase
+                solution.St_hvdc = -pt_hvdc * nc.Sbase
+                solution.losses_hvdc = losses_hvdc * nc.Sbase
+                solution.loading_hvdc = load_hvdc
 
             else:
                 # for any other method, raise exception
