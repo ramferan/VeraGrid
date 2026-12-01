@@ -625,6 +625,8 @@ class ConfigurationMain(ResultsMain):
             },
             "contingencies": {
                 "contingencies_engine": self.ui.contingencyEngineComboBox,
+                "base_case_solver": self.ui.contingency_pf_solver_comboBox,
+                "distributed_slack": self.ui.contingency_distributed_slack_checkBox,
                 "filter_by": self.ui.contingency_filter_by_comboBox,
                 "use_srap": self.ui.use_srap_checkBox,
                 "srap_max_power": self.ui.srap_limit_doubleSpinBox,

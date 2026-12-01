@@ -4048,32 +4048,32 @@ class Ui_mainWindow(object):
         self.label_123 = QLabel(self.frame_13)
         self.label_123.setObjectName(u"label_123")
 
-        self.gridLayout_25.addWidget(self.label_123, 7, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.label_123, 10, 0, 1, 1)
 
         self.label_52 = QLabel(self.frame_13)
         self.label_52.setObjectName(u"label_52")
 
-        self.gridLayout_25.addWidget(self.label_52, 4, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.label_52, 7, 0, 1, 1)
 
         self.label_53 = QLabel(self.frame_13)
         self.label_53.setObjectName(u"label_53")
 
-        self.gridLayout_25.addWidget(self.label_53, 5, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.label_53, 8, 0, 1, 1)
 
         self.srap_revert_to_nominal_rating_checkBox = QCheckBox(self.frame_13)
         self.srap_revert_to_nominal_rating_checkBox.setObjectName(u"srap_revert_to_nominal_rating_checkBox")
 
-        self.gridLayout_25.addWidget(self.srap_revert_to_nominal_rating_checkBox, 8, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.srap_revert_to_nominal_rating_checkBox, 11, 0, 1, 1)
 
         self.use_srap_checkBox = QCheckBox(self.frame_13)
         self.use_srap_checkBox.setObjectName(u"use_srap_checkBox")
 
-        self.gridLayout_25.addWidget(self.use_srap_checkBox, 3, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.use_srap_checkBox, 6, 0, 1, 1)
 
         self.contingency_detailed_massive_report_checkBox = QCheckBox(self.frame_13)
         self.contingency_detailed_massive_report_checkBox.setObjectName(u"contingency_detailed_massive_report_checkBox")
 
-        self.gridLayout_25.addWidget(self.contingency_detailed_massive_report_checkBox, 9, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.contingency_detailed_massive_report_checkBox, 12, 0, 1, 1)
 
         self.srap_limit_doubleSpinBox = QDoubleSpinBox(self.frame_13)
         self.srap_limit_doubleSpinBox.setObjectName(u"srap_limit_doubleSpinBox")
@@ -4081,7 +4081,7 @@ class Ui_mainWindow(object):
         self.srap_limit_doubleSpinBox.setMaximum(9999999.000000000000000)
         self.srap_limit_doubleSpinBox.setValue(1400.000000000000000)
 
-        self.gridLayout_25.addWidget(self.srap_limit_doubleSpinBox, 5, 1, 1, 1)
+        self.gridLayout_25.addWidget(self.srap_limit_doubleSpinBox, 8, 1, 1, 1)
 
         self.srap_top_n_SpinBox = QSpinBox(self.frame_13)
         self.srap_top_n_SpinBox.setObjectName(u"srap_top_n_SpinBox")
@@ -4089,24 +4089,24 @@ class Ui_mainWindow(object):
         self.srap_top_n_SpinBox.setMaximum(9999999)
         self.srap_top_n_SpinBox.setValue(10)
 
-        self.gridLayout_25.addWidget(self.srap_top_n_SpinBox, 6, 1, 1, 1)
+        self.gridLayout_25.addWidget(self.srap_top_n_SpinBox, 9, 1, 1, 1)
 
         self.contingency_deadband_SpinBox = QDoubleSpinBox(self.frame_13)
         self.contingency_deadband_SpinBox.setObjectName(u"contingency_deadband_SpinBox")
         self.contingency_deadband_SpinBox.setDecimals(2)
         self.contingency_deadband_SpinBox.setValue(0.050000000000000)
 
-        self.gridLayout_25.addWidget(self.contingency_deadband_SpinBox, 2, 1, 1, 1)
+        self.gridLayout_25.addWidget(self.contingency_deadband_SpinBox, 5, 1, 1, 1)
 
         self.label_27 = QLabel(self.frame_13)
         self.label_27.setObjectName(u"label_27")
 
-        self.gridLayout_25.addWidget(self.label_27, 2, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.label_27, 5, 0, 1, 1)
 
         self.label_1322 = QLabel(self.frame_13)
         self.label_1322.setObjectName(u"label_1322")
 
-        self.gridLayout_25.addWidget(self.label_1322, 6, 0, 1, 1)
+        self.gridLayout_25.addWidget(self.label_1322, 9, 0, 1, 1)
 
         self.label_119 = QLabel(self.frame_13)
         self.label_119.setObjectName(u"label_119")
@@ -4119,16 +4119,31 @@ class Ui_mainWindow(object):
         self.srap_deadband_doubleSpinBox.setMaximum(999999999.000000000000000)
         self.srap_deadband_doubleSpinBox.setValue(10.000000000000000)
 
-        self.gridLayout_25.addWidget(self.srap_deadband_doubleSpinBox, 7, 1, 1, 1)
+        self.gridLayout_25.addWidget(self.srap_deadband_doubleSpinBox, 10, 1, 1, 1)
 
         self.verticalSpacer_19 = QSpacerItem(20, 40, QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Expanding)
 
-        self.gridLayout_25.addItem(self.verticalSpacer_19, 10, 0, 1, 1)
+        self.gridLayout_25.addItem(self.verticalSpacer_19, 13, 0, 1, 1)
 
         self.contingencyEngineComboBox = QComboBox(self.frame_13)
         self.contingencyEngineComboBox.setObjectName(u"contingencyEngineComboBox")
 
         self.gridLayout_25.addWidget(self.contingencyEngineComboBox, 1, 0, 1, 2)
+
+        self.contingency_base_solver_label = QLabel(self.frame_13)
+        self.contingency_base_solver_label.setObjectName(u"contingency_base_solver_label")
+
+        self.gridLayout_25.addWidget(self.contingency_base_solver_label, 2, 0, 1, 1)
+
+        self.contingency_pf_solver_comboBox = QComboBox(self.frame_13)
+        self.contingency_pf_solver_comboBox.setObjectName(u"contingency_pf_solver_comboBox")
+
+        self.gridLayout_25.addWidget(self.contingency_pf_solver_comboBox, 3, 0, 1, 2)
+
+        self.contingency_distributed_slack_checkBox = QCheckBox(self.frame_13)
+        self.contingency_distributed_slack_checkBox.setObjectName(u"contingency_distributed_slack_checkBox")
+
+        self.gridLayout_25.addWidget(self.contingency_distributed_slack_checkBox, 4, 0, 1, 2)
 
 
         self.gridLayout_28.addWidget(self.frame_13, 3, 0, 1, 2)
@@ -6954,6 +6969,17 @@ class Ui_mainWindow(object):
 #endif // QT_CONFIG(tooltip)
         self.label_1322.setText(QCoreApplication.translate("mainWindow", u"SRAP top N", None))
         self.label_119.setText(QCoreApplication.translate("mainWindow", u"Contingency engine", None))
+#if QT_CONFIG(tooltip)
+        self.contingency_base_solver_label.setToolTip(QCoreApplication.translate("mainWindow", u"Power flow solver used to compute the base case (N) flows for contingency analysis.", None))
+#endif // QT_CONFIG(tooltip)
+        self.contingency_base_solver_label.setText(QCoreApplication.translate("mainWindow", u"Base case solver", None))
+#if QT_CONFIG(tooltip)
+        self.contingency_pf_solver_comboBox.setToolTip(QCoreApplication.translate("mainWindow", u"Select the solver used for base case flows (and post-contingency power flows in PowerFlow mode). Choose Linear for a purely DC base case, or an AC solver to run a hybrid AC base case with linear contingency increments.", None))
+#endif // QT_CONFIG(tooltip)
+#if QT_CONFIG(tooltip)
+        self.contingency_distributed_slack_checkBox.setToolTip(QCoreApplication.translate("mainWindow", u"Distribute active-power slack imbalance across generators/buses in contingency analysis.", None))
+#endif // QT_CONFIG(tooltip)
+        self.contingency_distributed_slack_checkBox.setText(QCoreApplication.translate("mainWindow", u"Distributed slack", None))
         self.srap_deadband_doubleSpinBox.setSuffix(QCoreApplication.translate("mainWindow", u" %", None))
         self.settingsTabWidget.setTabText(self.settingsTabWidget.indexOf(self.contingencies_tab), QCoreApplication.translate("mainWindow", u"Con", None))
 #if QT_CONFIG(tooltip)

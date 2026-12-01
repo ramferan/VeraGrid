@@ -233,6 +233,21 @@ class SimulationsMain(TimeEventsMain):
                           translate=self.tr)
         )
 
+        # contingency base-case solver
+        self.ui.contingency_pf_solver_comboBox.setModel(
+            gf.ComboModel(enum_values=[SolverType.NR,
+                                       SolverType.IWAMOTO,
+                                       SolverType.LM,
+                                       SolverType.PowellDogLeg,
+                                       SolverType.FASTDECOUPLED,
+                                       SolverType.HELM,
+                                       SolverType.GAUSS,
+                                       SolverType.LACPF,
+                                       SolverType.Linear],
+                          translate=self.tr)
+        )
+        self.modify_contingency_base_solver_for_engine()
+
         # list of stochastic power flow methods
         self.ui.stochastic_pf_method_comboBox.setModel(
             gf.ComboModel(enum_values=[sim.StochasticPowerFlowType.LatinHypercube,
@@ -380,6 +395,7 @@ class SimulationsMain(TimeEventsMain):
 
         # combobox change
         self.ui.engineComboBox.currentIndexChanged.connect(self.modify_ui_options_according_to_the_engine)
+        self.ui.contingencyEngineComboBox.currentIndexChanged.connect(self.modify_contingency_base_solver_for_engine)
         self.ui.contingency_filter_by_comboBox.currentTextChanged.connect(self.modify_contingency_filter_mode)
         self.ui.available_results_to_color_comboBox.currentIndexChanged.connect(self.changed_study)
         self.ui.mip_framework_comboBox.currentIndexChanged.connect(self.update_available_mip_solvers)
@@ -467,6 +483,19 @@ class SimulationsMain(TimeEventsMain):
             )
             self.ui.solver_comboBox.setCurrentIndex(0)
 
+            self.ui.contingency_pf_solver_comboBox.setModel(
+                gf.ComboModel(enum_values=[SolverType.NR,
+                                           SolverType.IWAMOTO,
+                                           SolverType.LM,
+                                           SolverType.FASTDECOUPLED,
+                                           SolverType.HELM,
+                                           SolverType.GAUSS,
+                                           SolverType.LACPF,
+                                           SolverType.Linear],
+                              translate=self.tr)
+            )
+            self.modify_contingency_base_solver_for_engine()
+
             self.update_available_mip_solvers()
 
         elif eng == EngineType.VeraGrid:
@@ -494,6 +523,20 @@ class SimulationsMain(TimeEventsMain):
             )
             self.ui.solver_comboBox.setCurrentIndex(0)
 
+            self.ui.contingency_pf_solver_comboBox.setModel(
+                gf.ComboModel(enum_values=[SolverType.NR,
+                                           SolverType.IWAMOTO,
+                                           SolverType.LM,
+                                           SolverType.PowellDogLeg,
+                                           SolverType.FASTDECOUPLED,
+                                           SolverType.HELM,
+                                           SolverType.GAUSS,
+                                           SolverType.LACPF,
+                                           SolverType.Linear],
+                              translate=self.tr)
+            )
+            self.modify_contingency_base_solver_for_engine()
+
             # MIP solvers
             self.update_available_mip_solvers()
 
@@ -516,8 +559,32 @@ class SimulationsMain(TimeEventsMain):
             )
             self.ui.solver_comboBox.setCurrentIndex(0)
 
+            self.ui.contingency_pf_solver_comboBox.setModel(
+                gf.ComboModel(enum_values=[SolverType.NR,
+                                           SolverType.BFS,
+                                           SolverType.BFS_linear,
+                                           SolverType.Constant_Impedance_linear],
+                              translate=self.tr)
+            )
+            self.modify_contingency_base_solver_for_engine()
+
         else:
             raise Exception('Unsupported engine ' + str(eng.value))
+
+    def modify_contingency_base_solver_for_engine(self) -> None:
+        """
+        Align the default contingency base-case solver with the selected contingency engine:
+        Linear/PTDF_scan default to a pure Linear (DC) base case; nonlinear methods default to NR.
+        """
+        method = self.ui.contingencyEngineComboBox.currentData()
+        if method in (ContingencyMethod.Linear, ContingencyMethod.PTDF_scan):
+            target_solver = SolverType.Linear
+        else:
+            target_solver = SolverType.NR
+
+        idx: int = self.ui.contingency_pf_solver_comboBox.findData(target_solver)
+        if idx >= 0:
+            self.ui.contingency_pf_solver_comboBox.setCurrentIndex(idx)
 
     def modify_contingency_filter_mode(self) -> None:
         """
@@ -2185,14 +2252,27 @@ class SimulationsMain(TimeEventsMain):
 
     def get_contingency_options(self) -> sim.ContingencyAnalysisOptions:
         """
+        Gather contingency analysis options, applying the Contingencies tab
+        base-case solver and distributed-slack choices explicitly.
 
-        :return:
+        :return: ContingencyAnalysisOptions
         """
         pf_options = self.get_selected_power_flow_options()
+        lin_options = self.get_linear_options()
+
+        base_solver = self.ui.contingency_pf_solver_comboBox.currentData()
+        if base_solver is not None:
+            pf_options.solver_type = base_solver
+        else:
+            pass
+
+        con_distributed_slack: bool = self.ui.contingency_distributed_slack_checkBox.isChecked()
+        pf_options.distributed_slack = con_distributed_slack
+        lin_options.distribute_slack = con_distributed_slack
 
         options = sim.ContingencyAnalysisOptions(
             pf_options=pf_options,
-            lin_options=self.get_linear_options(),
+            lin_options=lin_options,
             use_srap=self.ui.use_srap_checkBox.isChecked(),
             srap_max_power=self.ui.srap_limit_doubleSpinBox.value(),
             srap_top_n=self.ui.srap_top_n_SpinBox.value(),
