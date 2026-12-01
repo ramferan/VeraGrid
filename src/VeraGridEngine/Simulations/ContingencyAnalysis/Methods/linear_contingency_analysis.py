@@ -15,6 +15,39 @@ from VeraGridEngine.basic_structures import Logger, CxVec, IntVec, StrVec, Mat, 
 from VeraGridEngine.enumerations import SolverType
 
 
+def _compute_linear_base_flows(nc: NumericalCircuit,
+                               options: ContingencyAnalysisOptions,
+                               linear_analysis: LinearAnalysis) -> Vec:
+    """
+    Compute the DC base-case branch active power flows (MW) consistently
+    with LinearAnalysisDriver / linear power flow.
+
+    :param nc: NumericalCircuit
+    :param options: ContingencyAnalysisOptions
+    :param linear_analysis: Precomputed LinearAnalysis
+    :return: Branch active power flows (MW)
+    """
+    if nc.vsc_data.nelm > 0:
+        # Solve the linear AC/DC power flow directly so VSC P-mode 3 droop,
+        # converter saturation, and DC subgrids are modelled without
+        # double-counting droop admittances in linear_analysis.PTDF.
+        base_res = multi_island_pf_nc(nc=nc, options=options.pf_options)
+        return base_res.Sf.real
+
+    # Pure AC (+ optional HVDC) fast path re-using the precomputed PTDF/HvdcDF.
+    Sbus: Vec = nc.get_linear_power_injections().real  # MW (includes ZIP at 1.0 p.u.)
+    if nc.hvdc_data.nelm > 0:
+        _, _, Pf_hvdc, _, _, _ = nc.hvdc_data.get_power(
+            Sbase=nc.Sbase,
+            theta=np.zeros(nc.nbus)
+        )
+        P_hvdc: Vec | None = -Pf_hvdc * nc.Sbase
+    else:
+        P_hvdc = None
+
+    return linear_analysis.get_flows(Sbus=Sbus, P_hvdc=P_hvdc)
+
+
 def linear_contingency_analysis(nc: NumericalCircuit,
                                 options: ContingencyAnalysisOptions,
                                 linear_analysis: LinearAnalysis,
@@ -66,9 +99,11 @@ def linear_contingency_analysis(nc: NumericalCircuit,
 
     # run 0
     if options.pf_options.solver_type == SolverType.Linear:
-        # if linear, just re-use the linear analysis
-        Sbus: CxVec = nc.get_power_injections()  # MW
-        flows_n = linear_analysis.get_flows(Sbus=Sbus, P_hvdc=nc.hvdc_data.Pset)
+        flows_n = _compute_linear_base_flows(
+            nc=nc,
+            options=options,
+            linear_analysis=linear_analysis
+        )
         results.Sf_base = flows_n
     else:
         # Run a proper base power flow
@@ -207,9 +242,11 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
 
     # run 0
     if options.pf_options.solver_type == SolverType.Linear:
-        # if linear, just re-use the linear analysis
-        Sbus: CxVec = nc.get_power_injections()  # MW
-        flows_n = linear_analysis.get_flows(Sbus=Sbus, P_hvdc=nc.hvdc_data.Pset)
+        flows_n = _compute_linear_base_flows(
+            nc=nc,
+            options=options,
+            linear_analysis=linear_analysis
+        )
         results.Sf_base = flows_n
     else:
         # Run a proper base power flow
