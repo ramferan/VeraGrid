@@ -128,9 +128,8 @@ def linear_contingency_analysis(nc: NumericalCircuit,
             if multi_contingency.has_injection_contingencies():
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                linear_multiple_contingencies.get_single_con_branch_idx()
-                # injections = nc.set_linear_con_or_ra_status(event_list=contingencies)
                 injections = nc.set_con_or_ra_status(event_list=contingencies)
+                nc.set_con_or_ra_status(event_list=contingencies, revert=True)
             else:
                 injections = None
 
@@ -271,9 +270,8 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
             if multi_contingency.has_injection_contingencies():
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                linear_multiple_contingencies.get_single_con_branch_idx()
-                # injections = nc.set_linear_con_or_ra_status(event_list=contingencies)
                 injections = nc.set_con_or_ra_status(event_list=contingencies)
+                nc.set_con_or_ra_status(event_list=contingencies, revert=True)
             else:
                 injections = None
 

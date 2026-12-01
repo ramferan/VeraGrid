@@ -1570,11 +1570,13 @@ class LinearMultiContingency:
             v_loss = np.maximum(0.0, np.abs(v_flows) - self.vsc_surviving_rates) * np.sign(v_flows)
             flow += self.vsc_odf @ v_loss
 
-        if len(self.bus_indices):
-            injection_delta = injections[self.bus_indices]
+        if len(self.bus_indices) and injections is not None:
+            # Deduplicate bus indices so multiple injection devices tripping on the same bus are not double-counted
+            _, unique_pos = np.unique(self.bus_indices, return_index=True)
+            injection_delta = injections[self.bus_indices[unique_pos]]
 
             # (MLODF[k, βδ] x PTDF[βδ, i] + PTDF[k, i]) x ΔP[i]
-            flow += self.compensated_ptdf_factors @ injection_delta
+            flow += self.compensated_ptdf_factors[:, unique_pos] @ injection_delta
 
         return flow
 

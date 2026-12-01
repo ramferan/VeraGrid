@@ -409,6 +409,7 @@ class NumericalCircuit:
         "__topology_performed",
         "structs_idtag_dict",
         "bus_dict",
+        "__con_or_ra_saved_state",
     )
 
     def __init__(self,
@@ -490,6 +491,7 @@ class NumericalCircuit:
         # based on the device idtag
         self.structs_idtag_dict: Dict[str, Tuple[DataStructType, int]] = dict()
         self.bus_dict: Dict[Bus, int] | None = None
+        self.__con_or_ra_saved_state: List[List[Tuple[DataStructType, int, str, object]]] = list()
 
     def propagate_bus_result(self, bus_magnitude: Vec | CxVec):
         """
@@ -633,6 +635,7 @@ class NumericalCircuit:
         nc.__bus_map_arr = self.__bus_map_arr.copy()
         nc.__topology_performed = self.__topology_performed
         nc.structs_idtag_dict = self.structs_idtag_dict.copy()
+        nc.__con_or_ra_saved_state = list()
         nc.consolidate_information()
 
         return nc
@@ -719,6 +722,26 @@ class NumericalCircuit:
             elif structure == DataStructType.VSCDATA:
                 self.vsc_data.active[idx] = status
 
+    def _get_data_struct(self, structure: DataStructType):
+        """Return the internal data array holder matching a DataStructType."""
+        if structure == DataStructType.BRANCHDATA:
+            return self.passive_branch_data
+        elif structure == DataStructType.GENERATORDATA:
+            return self.generator_data
+        elif structure == DataStructType.HVDCDATA:
+            return self.hvdc_data
+        elif structure == DataStructType.BUSDATA:
+            return self.bus_data
+        elif structure == DataStructType.BATTERYDATA:
+            return self.battery_data
+        elif structure == DataStructType.LOADDATA:
+            return self.load_data
+        elif structure == DataStructType.SHUNTDATA:
+            return self.shunt_data
+        elif structure == DataStructType.VSCDATA:
+            return self.vsc_data
+        return None
+
     def set_con_or_ra_status(self,
                              event_list: List[Contingency | RemedialAction],
                              revert: bool = False) -> Vec:
@@ -732,7 +755,17 @@ class NumericalCircuit:
         # vector of power injection increments
         inj_increment = np.zeros(self.nbus)
 
-        # apply the contingencies
+        if revert and len(self.__con_or_ra_saved_state) > 0:
+            saved_entries = self.__con_or_ra_saved_state.pop()
+            for structure, idx, attr, prev_val in reversed(saved_entries):
+                struct_obj = self._get_data_struct(structure)
+                if struct_obj is not None:
+                    getattr(struct_obj, attr)[idx] = prev_val
+            return inj_increment
+
+        saved_entries: List[Tuple[DataStructType, int, str, object]] = list()
+
+        # apply the contingencies (or legacy revert fallback when no saved state exists)
         for cnt in event_list:
 
             structure, idx = self.query_idtag(cnt.device_idtag)
@@ -746,28 +779,37 @@ class NumericalCircuit:
                     if revert:
                         self.passive_branch_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.passive_branch_data.active[idx] = int(cnt.value)
+                        saved_entries.append((structure, idx, "active", bool(self.passive_branch_data.active[idx])))
+                        self.passive_branch_data.active[idx] = bool(cnt.value)
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
-            elif structure == DataStructType.GENERATORDATA:
+            elif structure in (DataStructType.GENERATORDATA, DataStructType.BATTERYDATA):
+                gen_like = self.generator_data if structure == DataStructType.GENERATORDATA else self.battery_data
 
                 if cnt.prop == ContingencyOperationTypes.Active:
                     if revert:
-                        self.generator_data.active[idx] = int(not bool(cnt.value))
+                        gen_like.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.generator_data.active[idx] = int(cnt.value)
+                        prev_act = int(bool(gen_like.active[idx]))
+                        new_act = int(bool(cnt.value))
+                        saved_entries.append((structure, idx, "active", bool(prev_act)))
+                        gen_like.active[idx] = bool(new_act)
+                        inj_increment[gen_like.bus_idx[idx]] += (new_act - prev_act) * gen_like.p[idx]
 
                 elif cnt.prop == ContingencyOperationTypes.PowerPercentage:
-
-                    inj_increment[self.generator_data.bus_idx[idx]] -= self.generator_data.p[idx]
-
                     if revert:
-                        self.generator_data.p[idx] /= float(cnt.value / 100.0)
+                        if cnt.value != 0.0:
+                            inj_increment[gen_like.bus_idx[idx]] -= gen_like.p[idx]
+                            gen_like.p[idx] /= float(cnt.value / 100.0)
+                            inj_increment[gen_like.bus_idx[idx]] += gen_like.p[idx]
                     else:
-                        self.generator_data.p[idx] *= float(cnt.value / 100.0)
-
-                    inj_increment[self.generator_data.bus_idx[idx]] += self.generator_data.p[idx]
+                        prev_p = float(gen_like.p[idx])
+                        new_p = prev_p * (float(cnt.value) / 100.0)
+                        saved_entries.append((structure, idx, "p", prev_p))
+                        gen_like.p[idx] = new_p
+                        if gen_like.active[idx]:
+                            inj_increment[gen_like.bus_idx[idx]] += new_p - prev_p
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
@@ -776,20 +818,26 @@ class NumericalCircuit:
                     if revert:
                         self.hvdc_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.hvdc_data.active[idx] = int(cnt.value)
+                        saved_entries.append((structure, idx, "active", bool(self.hvdc_data.active[idx])))
+                        self.hvdc_data.active[idx] = bool(cnt.value)
 
                 elif cnt.prop == ContingencyOperationTypes.PowerPercentage:
-
-                    inj_increment[self.hvdc_data.F[idx]] += self.hvdc_data.Pset[idx]
-                    inj_increment[self.hvdc_data.T[idx]] -= self.hvdc_data.Pset[idx]
-
                     if revert:
-                        self.hvdc_data.Pset[idx] /= float(cnt.value / 100.0)
+                        if cnt.value != 0.0:
+                            inj_increment[self.hvdc_data.F[idx]] += self.hvdc_data.Pset[idx]
+                            inj_increment[self.hvdc_data.T[idx]] -= self.hvdc_data.Pset[idx]
+                            self.hvdc_data.Pset[idx] /= float(cnt.value / 100.0)
+                            inj_increment[self.hvdc_data.F[idx]] -= self.hvdc_data.Pset[idx]
+                            inj_increment[self.hvdc_data.T[idx]] += self.hvdc_data.Pset[idx]
                     else:
-                        self.hvdc_data.Pset[idx] *= float(cnt.value / 100.0)
-
-                    inj_increment[self.hvdc_data.F[idx]] -= self.hvdc_data.Pset[idx]
-                    inj_increment[self.hvdc_data.T[idx]] += self.hvdc_data.Pset[idx]
+                        prev_pset = float(self.hvdc_data.Pset[idx])
+                        new_pset = prev_pset * (float(cnt.value) / 100.0)
+                        saved_entries.append((structure, idx, "Pset", prev_pset))
+                        self.hvdc_data.Pset[idx] = new_pset
+                        if self.hvdc_data.active[idx]:
+                            dp = new_pset - prev_pset
+                            inj_increment[self.hvdc_data.F[idx]] -= dp
+                            inj_increment[self.hvdc_data.T[idx]] += dp
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
@@ -798,27 +846,8 @@ class NumericalCircuit:
                     if revert:
                         self.bus_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.bus_data.active[idx] = int(cnt.value)
-                else:
-                    print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
-
-            elif structure == DataStructType.BATTERYDATA:
-                if cnt.prop == ContingencyOperationTypes.Active:
-                    if revert:
-                        self.battery_data.active[idx] = int(not bool(cnt.value))
-                    else:
-                        self.battery_data.active[idx] = int(cnt.value)
-
-                elif cnt.prop == ContingencyOperationTypes.PowerPercentage:
-
-                    inj_increment[self.battery_data.bus_idx[idx]] -= self.battery_data.p[idx]
-
-                    if revert:
-                        self.battery_data.p[idx] /= float(cnt.value / 100.0)
-                    else:
-                        self.battery_data.p[idx] *= float(cnt.value / 100.0)
-
-                    inj_increment[self.battery_data.bus_idx[idx]] += self.battery_data.p[idx]
+                        saved_entries.append((structure, idx, "active", bool(self.bus_data.active[idx])))
+                        self.bus_data.active[idx] = bool(cnt.value)
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
@@ -827,18 +856,45 @@ class NumericalCircuit:
                     if revert:
                         self.load_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.load_data.active[idx] = int(cnt.value)
+                        prev_act = int(bool(self.load_data.active[idx]))
+                        new_act = int(bool(cnt.value))
+                        saved_entries.append((structure, idx, "active", bool(prev_act)))
+                        self.load_data.active[idx] = bool(new_act)
+                        p_load = (self.load_data.S[idx].real
+                                  + self.load_data.I[idx].real
+                                  + self.load_data.Y[idx].real)
+                        inj_increment[self.load_data.bus_idx[idx]] += -(new_act - prev_act) * p_load
 
                 elif cnt.prop == ContingencyOperationTypes.PowerPercentage:
-
-                    inj_increment[self.load_data.bus_idx[idx]] -= self.load_data.S[idx].real
-
                     if revert:
-                        self.load_data.S[idx] /= float(cnt.value / 100.0)
+                        if cnt.value != 0.0:
+                            pct = float(cnt.value) / 100.0
+                            prev_p = (self.load_data.S[idx].real
+                                      + self.load_data.I[idx].real
+                                      + self.load_data.Y[idx].real)
+                            self.load_data.S[idx] /= pct
+                            self.load_data.I[idx] /= pct
+                            self.load_data.Y[idx] /= pct
+                            new_p = (self.load_data.S[idx].real
+                                     + self.load_data.I[idx].real
+                                     + self.load_data.Y[idx].real)
+                            inj_increment[self.load_data.bus_idx[idx]] += -(new_p - prev_p)
                     else:
-                        self.load_data.S[idx] *= float(cnt.value / 100.0)
-
-                    inj_increment[self.load_data.bus_idx[idx]] += self.load_data.S[idx].real
+                        saved_entries.append((structure, idx, "S", complex(self.load_data.S[idx])))
+                        saved_entries.append((structure, idx, "I", complex(self.load_data.I[idx])))
+                        saved_entries.append((structure, idx, "Y", complex(self.load_data.Y[idx])))
+                        pct = float(cnt.value) / 100.0
+                        prev_p = (self.load_data.S[idx].real
+                                  + self.load_data.I[idx].real
+                                  + self.load_data.Y[idx].real)
+                        self.load_data.S[idx] *= pct
+                        self.load_data.I[idx] *= pct
+                        self.load_data.Y[idx] *= pct
+                        new_p = (self.load_data.S[idx].real
+                                 + self.load_data.I[idx].real
+                                 + self.load_data.Y[idx].real)
+                        if self.load_data.active[idx]:
+                            inj_increment[self.load_data.bus_idx[idx]] += -(new_p - prev_p)
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
@@ -847,18 +903,24 @@ class NumericalCircuit:
                     if revert:
                         self.shunt_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.shunt_data.active[idx] = int(cnt.value)
+                        prev_act = int(bool(self.shunt_data.active[idx]))
+                        new_act = int(bool(cnt.value))
+                        saved_entries.append((structure, idx, "active", bool(prev_act)))
+                        self.shunt_data.active[idx] = bool(new_act)
+                        inj_increment[self.shunt_data.bus_idx[idx]] += -(new_act - prev_act) * self.shunt_data.Y[idx].real
 
                 elif cnt.prop == ContingencyOperationTypes.PowerPercentage:
-
-                    inj_increment[self.shunt_data.bus_idx[idx]] -= self.shunt_data.Y[idx].real
-
                     if revert:
-                        self.shunt_data.Y[idx] /= float(cnt.value / 100.0)
+                        if cnt.value != 0.0:
+                            prev_g = self.shunt_data.Y[idx].real
+                            self.shunt_data.Y[idx] /= float(cnt.value / 100.0)
+                            inj_increment[self.shunt_data.bus_idx[idx]] += -(self.shunt_data.Y[idx].real - prev_g)
                     else:
+                        saved_entries.append((structure, idx, "Y", complex(self.shunt_data.Y[idx])))
+                        prev_g = self.shunt_data.Y[idx].real
                         self.shunt_data.Y[idx] *= float(cnt.value / 100.0)
-
-                    inj_increment[self.shunt_data.bus_idx[idx]] += self.shunt_data.Y[idx].real
+                        if self.shunt_data.active[idx]:
+                            inj_increment[self.shunt_data.bus_idx[idx]] += -(self.shunt_data.Y[idx].real - prev_g)
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
 
@@ -867,9 +929,13 @@ class NumericalCircuit:
                     if revert:
                         self.vsc_data.active[idx] = int(not bool(cnt.value))
                     else:
-                        self.vsc_data.active[idx] = int(cnt.value)
+                        saved_entries.append((structure, idx, "active", bool(self.vsc_data.active[idx])))
+                        self.vsc_data.active[idx] = bool(cnt.value)
                 else:
                     print(f'Unknown contingency property {cnt.prop} at {cnt.name} {cnt.idtag}')
+
+        if not revert:
+            self.__con_or_ra_saved_state.append(saved_entries)
 
         return inj_increment
 

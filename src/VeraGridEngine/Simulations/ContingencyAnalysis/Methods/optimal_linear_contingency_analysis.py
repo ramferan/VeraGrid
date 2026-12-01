@@ -108,6 +108,7 @@ def optimal_linear_contingency_analysis(grid: MultiCircuit,
             cnt = grid.contingencies
             # injections = nc.set_linear_con_or_ra_status(event_list=cnt)
             injections = nc.set_con_or_ra_status(event_list=cnt)
+            nc.set_con_or_ra_status(event_list=cnt, revert=True)
         else:
             injections = None
 

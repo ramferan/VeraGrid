@@ -92,58 +92,57 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
         # get the group's contingencies
         contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
 
-        # set the status
+        # set the status and guarantee revert even on cancellation
         nc.set_con_or_ra_status(contingencies)
+        try:
+            # report progress
+            if report_text is not None and report_progress:
+                report_text(f'Contingency group: {contingency_group.name}')
 
-        # report progress
-        if report_text is not None and report_progress:
-            report_text(f'Contingency group: {contingency_group.name}')
+            if report_progress2 is not None and report_progress:
+                report_progress2(ic, len(linear_multiple_contingencies.contingency_groups_used))
 
-        if report_progress2 is not None and report_progress:
-            report_progress2(ic, len(linear_multiple_contingencies.contingency_groups_used))
+            # run
+            con_pf_res = multi_island_pf_nc(nc=nc,
+                                        options=options.pf_options,
+                                        V_guess=base_res.voltage,
+                                        logger=logger)
 
-        # run
-        con_pf_res = multi_island_pf_nc(nc=nc,
-                                    options=options.pf_options,
-                                    V_guess=base_res.voltage,
-                                    logger=logger)
+            results.Sf[ic, :] = con_pf_res.Sf
+            results.Sbus[ic, :] = con_pf_res.Sbus
+            results.loading[ic, :] = con_pf_res.loading
+            results.voltage[ic, :] = con_pf_res.voltage
+            multi_contingency = linear_multiple_contingencies.multi_contingencies[ic] if options.use_srap else None
 
-        results.Sf[ic, :] = con_pf_res.Sf
-        results.Sbus[ic, :] = con_pf_res.Sbus
-        results.loading[ic, :] = con_pf_res.loading
-        results.voltage[ic, :] = con_pf_res.voltage
-        multi_contingency = linear_multiple_contingencies.multi_contingencies[ic] if options.use_srap else None
+            # NOTE: this is accounted for to be in the normal rate base in the analyze method
+            contingency_loadings = np.abs(con_pf_res.Sf / (nc.passive_branch_data.rates + 1e-9))
 
-        # NOTE: this is accounted for to be in the normal rate base in the analyze method
-        contingency_loadings = np.abs(con_pf_res.Sf / (nc.passive_branch_data.rates + 1e-9))
-
-        results.report.analyze(t=t_idx,
-                               t_prob=t_prob,
-                               mon_idx=mon_idx,
-                               nc=nc,
-                               base_flow=np.abs(base_res.Sf),
-                               base_loading=np.abs(base_res.loading),
-                               contingency_flows=np.abs(con_pf_res.Sf),
-                               contingency_loadings=contingency_loadings,
-                               contingency_group_idx=ic,
-                               contingency_group=contingency_group,
-                               using_srap=options.use_srap,
-                               srap_ratings=nc.passive_branch_data.protection_rates,
-                               srap_max_power=options.srap_max_power,
-                               srap_deadband=options.srap_deadband,
-                               contingency_deadband=options.contingency_deadband,
-                               multi_contingency=multi_contingency,
-                               PTDF=PTDF,
-                               available_power=available_power,
-                               srap_used_power=results.srap_used_power,
-                               F=F,
-                               T=T,
-                               bus_area_indices=bus_area_indices,
-                               area_names=area_names,
-                               top_n=options.srap_top_n)
-
-        # set the status
-        nc.set_con_or_ra_status(contingencies, revert=True)
+            results.report.analyze(t=t_idx,
+                                   t_prob=t_prob,
+                                   mon_idx=mon_idx,
+                                   nc=nc,
+                                   base_flow=np.abs(base_res.Sf),
+                                   base_loading=np.abs(base_res.loading),
+                                   contingency_flows=np.abs(con_pf_res.Sf),
+                                   contingency_loadings=contingency_loadings,
+                                   contingency_group_idx=ic,
+                                   contingency_group=contingency_group,
+                                   using_srap=options.use_srap,
+                                   srap_ratings=nc.passive_branch_data.protection_rates,
+                                   srap_max_power=options.srap_max_power,
+                                   srap_deadband=options.srap_deadband,
+                                   contingency_deadband=options.contingency_deadband,
+                                   multi_contingency=multi_contingency,
+                                   PTDF=PTDF,
+                                   available_power=available_power,
+                                   srap_used_power=results.srap_used_power,
+                                   F=F,
+                                   T=T,
+                                   bus_area_indices=bus_area_indices,
+                                   area_names=area_names,
+                                   top_n=options.srap_top_n)
+        finally:
+            nc.set_con_or_ra_status(contingencies, revert=True)
 
         if is_cancel is not None:
             if is_cancel():
