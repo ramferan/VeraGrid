@@ -7,6 +7,7 @@ from typing import Callable, List
 import numpy as np
 import numba as nb
 from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
+from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
 from VeraGridEngine.Simulations.PowerFlow.power_flow_worker import multi_island_pf_nc
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_results import ContingencyAnalysisResults
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearAnalysis, LinearMultiContingencies
@@ -139,6 +140,11 @@ def linear_contingency_analysis(nc: NumericalCircuit,
     Pbus = nc.get_power_injections().real
 
     loadings_n = flows_n / (nc.passive_branch_data.rates + 1e-9)
+    dc_pf_options = PowerFlowOptions(
+        solver_type=SolverType.Linear,
+        distributed_slack=options.pf_options.distributed_slack,
+        ignore_single_node_islands=options.pf_options.ignore_single_node_islands,
+    )
 
     if report_text is not None:
         report_text('Computing loading...')
@@ -148,27 +154,44 @@ def linear_contingency_analysis(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
-            if multi_contingency.has_injection_contingencies():
+            if multi_contingency.causes_islanding:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                injections = nc.set_con_or_ra_status(event_list=contingencies)
-                nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                if logger is not None:
+                    logger.add_warning(
+                        "Contingency causes islanding; using DC power flow fallback",
+                        value=contingency_group.name
+                    )
+                nc.set_con_or_ra_status(event_list=contingencies)
+                try:
+                    dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
+                finally:
+                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                c_flow = dc_res.Sf.real
+                c_sbus = dc_res.Sbus.real
             else:
-                injections = None
+                if multi_contingency.has_injection_contingencies():
+                    contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
+                    contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
+                    injections = nc.set_con_or_ra_status(event_list=contingencies)
+                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                else:
+                    injections = None
 
-            c_flow = multi_contingency.get_contingency_flows(
-                base_branches_flow=flows_n,
-                injections=injections,
-                hvdc_flow=hvdc_flow,
-                vsc_flow=vsc_flow,
-                Sbase=nc.Sbase,
-            )
+                c_flow = multi_contingency.get_contingency_flows(
+                    base_branches_flow=flows_n,
+                    injections=injections,
+                    hvdc_flow=hvdc_flow,
+                    vsc_flow=vsc_flow,
+                    Sbase=nc.Sbase,
+                )
+                c_sbus = Pbus
 
             # NOTE: this is accounted for to be in the normal rate base in the analyze method
             c_loading = c_flow / (nc.passive_branch_data.rates + 1e-9)
 
             results.Sf[ic, :] = c_flow  # already in MW
-            results.Sbus[ic, :] = Pbus
+            results.Sbus[ic, :] = c_sbus
             results.loading[ic, :] = c_loading
             results.report.analyze(t=t,
                                    t_prob=t_prob,
@@ -291,6 +314,11 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
     Pbus = nc.get_power_injections().real
 
     loadings_n = flows_n / (nc.passive_branch_data.rates + 1e-9)
+    dc_pf_options = PowerFlowOptions(
+        solver_type=SolverType.Linear,
+        distributed_slack=options.pf_options.distributed_slack,
+        ignore_single_node_islands=options.pf_options.ignore_single_node_islands,
+    )
 
     if report_text is not None:
         report_text('Computing loading...')
@@ -300,27 +328,44 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
-            if multi_contingency.has_injection_contingencies():
+            if multi_contingency.causes_islanding:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
-                injections = nc.set_con_or_ra_status(event_list=contingencies)
-                nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                if logger is not None:
+                    logger.add_warning(
+                        "Contingency causes islanding; using DC power flow fallback",
+                        value=contingency_group.name
+                    )
+                nc.set_con_or_ra_status(event_list=contingencies)
+                try:
+                    dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
+                finally:
+                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                c_flow = dc_res.Sf.real
+                c_sbus = dc_res.Sbus.real
             else:
-                injections = None
+                if multi_contingency.has_injection_contingencies():
+                    contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
+                    contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
+                    injections = nc.set_con_or_ra_status(event_list=contingencies)
+                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                else:
+                    injections = None
 
-            c_flow = multi_contingency.get_contingency_flows(
-                base_branches_flow=flows_n,
-                injections=injections,
-                hvdc_flow=hvdc_flow,
-                vsc_flow=vsc_flow,
-                Sbase=nc.Sbase,
-            )
+                c_flow = multi_contingency.get_contingency_flows(
+                    base_branches_flow=flows_n,
+                    injections=injections,
+                    hvdc_flow=hvdc_flow,
+                    vsc_flow=vsc_flow,
+                    Sbase=nc.Sbase,
+                )
+                c_sbus = Pbus
 
             # NOTE: this is accounted for to be in the normal rate base in the analyze method
             c_loading = c_flow / (nc.passive_branch_data.rates + 1e-9)
 
             results.Sf[ic, :] = c_flow  # already in MW
-            results.Sbus[ic, :] = Pbus
+            results.Sbus[ic, :] = c_sbus
             results.loading[ic, :] = c_loading
             results.report.analyze(t=t,
                                    t_prob=t_prob,

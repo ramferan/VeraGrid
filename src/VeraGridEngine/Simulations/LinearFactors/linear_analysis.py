@@ -1071,6 +1071,7 @@ class LinearAnalysis:
         "Sbase",
         "tau_flows",
         "tau_injections",
+        "is_bridge",
     )
 
     def __init__(self,
@@ -1119,6 +1120,7 @@ class LinearAnalysis:
         tau_flows_pu, tau_injections_pu = compute_phase_shift_terms(nc=nc)
         self.tau_flows = tau_flows_pu * nc.Sbase
         self.tau_injections = tau_injections_pu * nc.Sbase
+        self.is_bridge: BoolVec = np.zeros(n_br, dtype=bool)
 
         # compute the PTDF per islands
         if len(self.islands) > 0:
@@ -1186,6 +1188,15 @@ class LinearAnalysis:
                             # assign the LODF to the main LODF matrix
                             self.LODF[np.ix_(island.passive_branch_data.original_idx,
                                              island.passive_branch_data.original_idx)] = lodf_island
+
+                            # Detect N-1 bridge branches (1 - H_ii == 0 => outage causes islanding)
+                            f_isl = island.passive_branch_data.F
+                            t_isl = island.passive_branch_data.T
+                            n_br_isl = len(f_isl)
+                            if n_br_isl > 0:
+                                br_rows = np.arange(n_br_isl, dtype=int)
+                                h_diag = ptdf_island[br_rows, f_isl] - ptdf_island[br_rows, t_isl]
+                                self.is_bridge[island.passive_branch_data.original_idx] = np.abs(1.0 - h_diag) <= 1e-10
                     else:
                         self.logger.add_error('No PQ or PV nodes', 'Island {}'.format(n_island))
 
@@ -1402,6 +1413,7 @@ class LinearMultiContingency:
         "vsc_droop_factors",
         "vsc_rates",
         "vsc_df",
+        "causes_islanding",
         "enabled",
     )
 
@@ -1426,7 +1438,8 @@ class LinearMultiContingency:
                  hvdc_df: Mat | None = None,
                  vsc_droop_factors: Mat | None = None,
                  vsc_rates: Vec | None = None,
-                 vsc_df: Mat | None = None):
+                 vsc_df: Mat | None = None,
+                 causes_islanding: bool = False):
         """
         Linear multi contingency object
         :param branch_indices: contingency branch indices.
@@ -1514,6 +1527,7 @@ class LinearMultiContingency:
         self.vsc_droop_factors: Mat | None = vsc_droop_factors
         self.vsc_rates: Vec | None = vsc_rates
         self.vsc_df: Mat | None = vsc_df
+        self.causes_islanding: bool = causes_islanding
 
         self.enabled: bool = True
 
@@ -2334,7 +2348,12 @@ class LinearMultiContingencies:
             else:
                 eff_br_idx = raw_br_idx
 
+            causes_islanding: bool = False
+
             if len(eff_br_idx) > 1:
+
+                if lin.is_bridge is not None and bool(np.any(lin.is_bridge[eff_br_idx])):
+                    causes_islanding = True
 
                 # Flow =
                 #   Pf0[k]
@@ -2354,11 +2373,13 @@ class LinearMultiContingencies:
                         mlodf_factors = dense_to_csc(mat=L @ np.linalg.inv(M),
                                                      threshold=lodf_threshold)
                     else:
+                        causes_islanding = True
                         mlodf_factors = dense_to_csc(mat=L @ np.linalg.pinv(M),
                                                      threshold=lodf_threshold)
 
                 except np.linalg.LinAlgError:
                     # Done to capture antenna when computing multiples contingencies
+                    causes_islanding = True
                     mlodf_factors = dense_to_csc(mat=L @ np.linalg.pinv(M),
                                                  threshold=lodf_threshold)
 
@@ -2384,6 +2405,9 @@ class LinearMultiContingencies:
                 compensated_ptdf_factors = mlodf_factors @ ptdf_bd_i + ptdf_k_i
 
             elif len(eff_br_idx) == 1:
+
+                if lin.is_bridge is not None:
+                    causes_islanding = bool(lin.is_bridge[eff_br_idx[0]])
 
                 # Pf0[k]
                 # + LODF[k, c] * Pf0[c]
@@ -2680,6 +2704,7 @@ class LinearMultiContingencies:
                     vsc_droop_factors=vsc_droop_factors,
                     vsc_rates=vsc_rates_arg,
                     vsc_df=vsc_df_arg,
+                    causes_islanding=causes_islanding,
                 )
             )
 
