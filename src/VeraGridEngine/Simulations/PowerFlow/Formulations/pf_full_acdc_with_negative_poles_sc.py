@@ -261,9 +261,8 @@ def adv_jacobian(nbus: int,
     dLhvdc_dtau = CSC(nhvdc, len(u_cbr_tau), 0, False)  # fully empty
 
     # -------- ROW 7 (inj HVDCs) ---------
-    # Match the existing SC residual, which evaluates this difference using Vm.
-    dInjhvdc_dVa = CSC(nhvdc, len(i_u_va), 0, False)
-    dInjhvdc_dVm = deriv.dInjhvdc_dVa_csc(nhvdc, nbus, i_u_vm, hvdc_droop, F_hvdc, T_hvdc)
+    dInjhvdc_dVa = deriv.dInjhvdc_dVa_csc(nhvdc, nbus, i_u_va, hvdc_droop, F_hvdc, T_hvdc)
+    dInjhvdc_dVm = CSC(nhvdc, len(i_u_vm), 0, False)
     dInjhvdc_dPfpvsc = CSC(nhvdc, len(u_vsc_pfp), 0, False)  # fully empty
     dInjhvdc_dPfnvsc = CSC(nhvdc, len(u_vsc_pfn), 0, False)  # fully empty
     dInjhvdc_dPtvsc = CSC(nhvdc, len(u_vsc_pt), 0, False)  # fully empty
@@ -1769,8 +1768,8 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
                         vsc_i_set.append(control1_magnitude)
 
                     if control2_branch_device > -1:
-                        k_vsc_qt.append(control1_branch_device)
-                        vsc_qt_set.append(control1_magnitude)
+                        k_vsc_qt.append(control2_branch_device)
+                        vsc_qt_set.append(control2_magnitude)
 
                 elif (control1 == ConverterControlType.Imax.idx()
                       and control2 == ConverterControlType.Pdc.idx()):
@@ -1847,11 +1846,38 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
             self.is_q_controlled[self.nc.hvdc_data.F[k]] = True
             self.is_q_controlled[self.nc.hvdc_data.T[k]] = True
 
-            if self.nc.hvdc_data.control_mode_int[k] == HvdcControlType.type_0_free.idx():
+            if (self.nc.hvdc_data.active[k]
+                    and self.nc.hvdc_data.control_mode_int[k] == HvdcControlType.type_0_free.idx()):
                 hvdc_droop_idx.append(k)
 
-        # self.hvdc = np.array(hvdc, dtype=int)
-        self.hvdc_droop_idx = np.array(hvdc_droop_idx)
+        self.hvdc_droop_idx = np.array(hvdc_droop_idx, dtype=int)
+
+    def _hvdc_pinj_and_droop(self, Va: Vec) -> Tuple[Vec, Vec]:
+        """
+        Evaluate HVDC from-bus active power target (with type_0_free angle droop and ±rate
+        clamping) and its active-region derivative w.r.t. (Va_f - Va_t) in p.u./rad.
+        """
+        nhvdc = self.nc.hvdc_data.nelm
+        pinj = self.nc.hvdc_data.Pset / self.nc.Sbase
+        droop_slope = np.zeros(nhvdc, dtype=float)
+        if len(self.hvdc_droop_idx) > 0:
+            F = self.nc.hvdc_data.F
+            T = self.nc.hvdc_data.T
+            for k in self.hvdc_droop_idx:
+                ki = int(k)
+                k_pu_rad = float(self.nc.hvdc_data.get_angle_droop_in_pu_rad_at(ki, self.nc.Sbase))
+                p_raw = float(pinj[ki]) + k_pu_rad * float(Va[F[ki]] - Va[T[ki]])
+                rate_pu = float(self.nc.hvdc_data.rates[ki]) / self.nc.Sbase
+                if rate_pu > 0.0 and p_raw > rate_pu:
+                    pinj[ki] = rate_pu
+                    droop_slope[ki] = 0.0
+                elif rate_pu > 0.0 and p_raw < -rate_pu:
+                    pinj[ki] = -rate_pu
+                    droop_slope[ki] = 0.0
+                else:
+                    pinj[ki] = p_raw
+                    droop_slope[ki] = k_pu_rad
+        return pinj, droop_slope
 
     def x2var(self, x: Vec) -> None:
         """
@@ -2144,11 +2170,7 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
         Ploss_hvdc = self.nc.hvdc_data.r / zbase * np.power(Pf_hvdc_ / Vmf_hvdc, 2.0)
         loss_hvdc = Ploss_hvdc - Pf_hvdc_ - Pt_hvdc_
 
-        Pinj_hvdc = self.nc.hvdc_data.Pset / self.nc.Sbase
-        if len(self.hvdc_droop_idx):
-            Vaf_hvdc = Vm_[self.nc.hvdc_data.F[self.hvdc_droop_idx]]
-            Vat_hvdc = Vm_[self.nc.hvdc_data.T[self.hvdc_droop_idx]]
-            Pinj_hvdc[self.hvdc_droop_idx] += self.nc.hvdc_data.angle_droop[self.hvdc_droop_idx] * (Vaf_hvdc - Vat_hvdc)
+        Pinj_hvdc, _ = self._hvdc_pinj_and_droop(Va_)
         inj_hvdc = Pf_hvdc_ - Pinj_hvdc
 
         Sf_hvdc = make_complex(Pf_hvdc_, Qf_hvdc_)
@@ -2737,11 +2759,7 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
         Ploss_hvdc = self.nc.hvdc_data.r / zbase * np.power(self.Pf_hvdc / Vmf_hvdc, 2.0)
         dloss_hvdc = Ploss_hvdc - self.Pf_hvdc - self.Pt_hvdc
 
-        Pinj_hvdc = self.nc.hvdc_data.Pset / self.nc.Sbase
-        if len(self.hvdc_droop_idx):
-            Vaf_hvdc = self.Vm[self.nc.hvdc_data.F[self.hvdc_droop_idx]]
-            Vat_hvdc = self.Vm[self.nc.hvdc_data.T[self.hvdc_droop_idx]]
-            Pinj_hvdc[self.hvdc_droop_idx] += self.nc.hvdc_data.angle_droop[self.hvdc_droop_idx] * (Vaf_hvdc - Vat_hvdc)
+        Pinj_hvdc, _ = self._hvdc_pinj_and_droop(self.Va)
         dinj_hvdc = self.Pf_hvdc - Pinj_hvdc
 
         Sf_hvdc = make_complex(self.Pf_hvdc, self.Qf_hvdc)
@@ -2943,9 +2961,7 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
 
         hvdc_r_pu = self.nc.hvdc_data.r / (self.nc.hvdc_data.Vnf * self.nc.hvdc_data.Vnf / self.nc.Sbase)
 
-        hvdc_droop_redone = np.zeros(self.nc.hvdc_data.nelm, dtype=float)
-        if len(self.hvdc_droop_idx) > 0:
-            hvdc_droop_redone[self.hvdc_droop_idx] = self.nc.hvdc_data.angle_droop[self.hvdc_droop_idx]
+        _, hvdc_droop_redone = self._hvdc_pinj_and_droop(self.Va)
 
         assert isspmatrix_csc(self.adm.Ybus)
 
@@ -3145,7 +3161,7 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
         Sf_hvdc = make_complex(self.Pf_hvdc, self.Qf_hvdc) * self.nc.Sbase
         St_hvdc = make_complex(self.Pt_hvdc, self.Qt_hvdc) * self.nc.Sbase
         loading_hvdc = Sf_hvdc.real / (self.nc.hvdc_data.rates + 1e-20)
-        losses_hvdc = Sf_hvdc + Sf_hvdc
+        losses_hvdc = Sf_hvdc + St_hvdc
 
         # Basic bus powers
         # the trick here is that the mismatch of the branch flow summations is what we actually want;

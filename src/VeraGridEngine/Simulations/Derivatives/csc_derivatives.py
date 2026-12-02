@@ -2362,6 +2362,9 @@ def dInjhvdc_dVa_csc(nhvdc, nbus, i_u_va, hvdc_droop, F_hvdc, T_hvdc) -> CSC:
 
     for k in range(nhvdc):
 
+        if hvdc_droop[k] == 0.0:
+            continue
+
         # Compute the derivative for the from-side
         dInjhvdc_dVaf = -hvdc_droop[k]
         dInjhvdc_dVat = +hvdc_droop[k]

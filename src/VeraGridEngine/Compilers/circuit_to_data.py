@@ -2249,6 +2249,8 @@ def set_control_dev(k: int,
             bus_idx = bus_dict[control_dev]
 
             control_bus_idx[k] = bus_idx
+            if control_int == ConverterControlType.Pdc_angle_droop.idx():
+                control_branch_idx[k] = k
 
             if control_int == ConverterControlType.Vm_ac.idx():
 
@@ -3132,6 +3134,11 @@ def compile_numerical_circuit_at(circuit: MultiCircuit,
 
     if nc.active_branch_data.any_pf_control is False:
         if nc.vsc_data.nelm > 0:
+            nc.active_branch_data.any_pf_control = True
+        elif nc.hvdc_data.nelm > 0 and np.any(
+            (nc.hvdc_data.active != 0)
+            & (nc.hvdc_data.control_mode_int == HvdcControlType.type_0_free.idx())
+        ):
             nc.active_branch_data.any_pf_control = True
 
     return nc
