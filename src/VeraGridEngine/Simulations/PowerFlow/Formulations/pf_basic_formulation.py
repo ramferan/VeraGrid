@@ -234,7 +234,7 @@ class PfBasicFormulation(PfFormulationTemplate):
                     x = self.var2x()
 
             # discrete shunt logic -------------------------------------------------------------------------------------
-            if self.discrete_shunt_control.apply(Vm=self.Vm, adm=self.adm):
+            if self.options.control_shunts and self.discrete_shunt_control.apply(Vm=self.Vm, adm=self.adm):
                 any_change = True
 
             # update QV droop generators -------------------------------------------------------------------------------
@@ -364,4 +364,5 @@ class PfBasicFormulation(PfFormulationTemplate):
                                        norm_f=self.error,
                                        converged=self.converged,
                                        iterations=iterations,
-                                       elapsed=elapsed)
+                                       elapsed=elapsed,
+                                       shunt_y=self.discrete_shunt_control.get_shunt_y(self.nc.shunt_data.Y))

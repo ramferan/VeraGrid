@@ -497,8 +497,12 @@ def __solve_island_limited_support(island: NumericalCircuit,
                     control_q=options.control_Q,
                     Qmin=Qmin,
                     Qmax=Qmax,
-                    control_discrete_shunts=np.any(
-                        island.shunt_data.control_mode_int == ShuntControlMode.Discrete.idx()
+                    control_discrete_shunts=(
+                        options.control_shunts
+                        and np.any(
+                            (island.shunt_data.control_mode_int == ShuntControlMode.Discrete.idx())
+                            & (island.shunt_data.active == 1)
+                        )
                     ),
                     control_qv_droop=np.any(
                         island.generator_data.control_mode_int == GeneratorControlMode.QVDroop.idx()
@@ -786,7 +790,8 @@ def __multi_island_pf_nc_complete_support(nc: NumericalCircuit,
                                           options: PowerFlowOptions,
                                           logger: Logger | None = None,
                                           V_guess: Union[CxVec, None] = None,
-                                          Sbus_input: Union[CxVec, None] = None) -> PowerFlowResults:
+                                          Sbus_input: Union[CxVec, None] = None,
+                                          solved_shunt_y: Union[CxVec, None] = None) -> PowerFlowResults:
     """
     Multiple islands power flow (this is the most generic power flow function)
 
@@ -856,6 +861,8 @@ def __multi_island_pf_nc_complete_support(nc: NumericalCircuit,
                 hvdc_idx=island.hvdc_data.original_idx,
                 vsc_idx=island.vsc_data.original_idx
             )
+            if solved_shunt_y is not None and solution.shunt_y is not None:
+                solved_shunt_y[island.shunt_data.original_idx] = solution.shunt_y
 
             # TODO: SANPEN: This must be inside apply_from_island, looks like fucking AI garbage
             # Preserve the numerical bus modes actually used by this island,
@@ -875,7 +882,8 @@ def __multi_island_pf_nc_limited_support(nc: NumericalCircuit,
                                          options: PowerFlowOptions,
                                          logger: Logger | None = None,
                                          V_guess: Union[CxVec, None] = None,
-                                         Sbus_input: Union[CxVec, None] = None) -> PowerFlowResults:
+                                         Sbus_input: Union[CxVec, None] = None,
+                                         solved_shunt_y: Union[CxVec, None] = None) -> PowerFlowResults:
     """
     Multiple islands power flow (this is the most generic power flow function)
 
@@ -953,6 +961,8 @@ def __multi_island_pf_nc_limited_support(nc: NumericalCircuit,
                 hvdc_idx=island.hvdc_data.original_idx,
                 vsc_idx=island.vsc_data.original_idx
             )
+            if solved_shunt_y is not None and solution.shunt_y is not None:
+                solved_shunt_y[island.shunt_data.original_idx] = solution.shunt_y
             # Preserve the numerical bus modes actually used by this island,
             # including any automatically promoted angular reference.
             results.bus_types[island.bus_data.original_idx] = (
@@ -972,6 +982,28 @@ def __multi_island_pf_nc_limited_support(nc: NumericalCircuit,
     results.losses_hvdc = Losses_hvdc * nc.Sbase
 
     return results
+
+
+def _apply_solved_shunt_y_adjustment(
+        nc: NumericalCircuit,
+        solved_shunt_y: CxVec,
+        vm_abs: Vec,
+        fixed_non_generator_bus: CxVec,
+        qfixed_bus: Vec,
+) -> Vec:
+    """
+    Propagate discrete-shunt admittance changes to bus fixed-power balances and compute shunt_q.
+    """
+    delta_shunt_y: CxVec = (solved_shunt_y - nc.shunt_data.Y) * nc.shunt_data.active
+    valid = (nc.shunt_data.bus_idx >= 0) & (nc.shunt_data.active == 1)
+    if np.any(delta_shunt_y != 0.0) and np.any(valid):
+        delta_shunt_bus_y: CxVec = np.zeros(nc.nbus, dtype=complex)
+        np.add.at(delta_shunt_bus_y, nc.shunt_data.bus_idx[valid], delta_shunt_y[valid])
+        delta_shunt_bus_s: CxVec = (vm_abs ** 2) * np.conj(delta_shunt_bus_y)
+        fixed_non_generator_bus += delta_shunt_bus_s
+        qfixed_bus += delta_shunt_bus_s.imag
+    safe_bus_idx = np.maximum(nc.shunt_data.bus_idx, 0)
+    return -(solved_shunt_y.imag * np.power(vm_abs[safe_bus_idx], 2.0)) * valid
 
 
 def multi_island_pf_nc(nc: NumericalCircuit,
@@ -1022,12 +1054,14 @@ def multi_island_pf_nc(nc: NumericalCircuit,
                              or (len(static_droop.generator_idx) > 0 and options.solver_type != SolverType.HELM))
     if has_static_droop or (nc.active_branch_data.any_pf_control and options.solver_type != SolverType.HELM):
 
+        solved_shunt_y: CxVec = nc.shunt_data.Y.copy()
         results = __multi_island_pf_nc_complete_support(
             nc=nc,
             options=options,
             logger=logger,
             V_guess=V0,
             Sbus_input=Sbus_input,
+            solved_shunt_y=solved_shunt_y,
         )
 
         if not results.converged and not has_static_droop:
@@ -1040,12 +1074,14 @@ def multi_island_pf_nc(nc: NumericalCircuit,
                 value="control-aware solver failed",
                 expected_value="converged solution with controls enforced"
             )
+            solved_shunt_y = nc.shunt_data.Y.copy()
             results = __multi_island_pf_nc_limited_support(
                 nc=nc,
                 options=options,
                 logger=logger,
                 V_guess=V0,
                 Sbus_input=Sbus_input,
+                solved_shunt_y=solved_shunt_y,
             )
 
         # expand voltages if there was a bus topology reduction
@@ -1086,7 +1122,13 @@ def multi_island_pf_nc(nc: NumericalCircuit,
 
         # Reconstruct the fixed shunt-like device reactive power from the final
         # solved voltage so the reported device values remain in nodal balance.
-        results.shunt_q = -(nc.shunt_data.Y.imag * np.power(vm_abs[nc.shunt_data.bus_idx], 2.0)) * nc.shunt_data.active
+        results.shunt_q = _apply_solved_shunt_y_adjustment(
+            nc=nc,
+            solved_shunt_y=solved_shunt_y,
+            vm_abs=vm_abs,
+            fixed_non_generator_bus=fixed_non_generator_bus,
+            qfixed_bus=qfixed_bus,
+        )
         # A droop shunt has no compiled admittance; it reports the Q its law gives at the final voltage
         results.shunt_q[shunt_droop.idx] = -shunt_droop.q(V_for_q) * nc.Sbase
         if len(static_droop.shunt_idx) > 0:
@@ -1189,12 +1231,14 @@ def multi_island_pf_nc(nc: NumericalCircuit,
 
     else:
 
+        solved_shunt_y = nc.shunt_data.Y.copy()
         results = __multi_island_pf_nc_limited_support(
             nc=nc,
             options=options,
             logger=logger,
             V_guess=V0,
             Sbus_input=Sbus_input,
+            solved_shunt_y=solved_shunt_y,
         )
 
         # expand voltages if there was a bus topology reduction
@@ -1224,7 +1268,13 @@ def multi_island_pf_nc(nc: NumericalCircuit,
                 - (nc.bus_data.ii_fixed + nc.bus_data.b_fixed * vm_abs) * vm_abs
         )
 
-        results.shunt_q = -(nc.shunt_data.Y.imag * np.power(vm_abs[nc.shunt_data.bus_idx], 2.0)) * nc.shunt_data.active
+        results.shunt_q = _apply_solved_shunt_y_adjustment(
+            nc=nc,
+            solved_shunt_y=solved_shunt_y,
+            vm_abs=vm_abs,
+            fixed_non_generator_bus=fixed_non_generator_bus,
+            qfixed_bus=qfixed_bus,
+        )
 
         # Remove the compiled fixed bus-side Q before allocating the solved
         # residual to generator-like voltage controllers.

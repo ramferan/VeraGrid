@@ -1492,5 +1492,7 @@ def helm_dpr(nc: NumericalCircuit,
 
     solution.iterations = total_iterations
     solution.elapsed = time.time() - start_time
+    if discrete_shunt_control is not None:
+        solution.shunt_y = discrete_shunt_control.get_shunt_y(nc.shunt_data.Y)
 
     return solution

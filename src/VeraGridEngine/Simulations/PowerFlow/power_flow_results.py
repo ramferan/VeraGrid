@@ -41,6 +41,7 @@ class NumericPowerFlowResults:
         "St_hvdc",
         "losses_hvdc",
         "loading_hvdc",
+        "shunt_y",
         "converged",
         "norm_f",
         "iterations",
@@ -74,7 +75,8 @@ class NumericPowerFlowResults:
                  converged: bool,
                  iterations: int,
                  elapsed: float,
-                 Vdc_vsc: Vec | None = None):
+                 Vdc_vsc: Vec | None = None,
+                 shunt_y: CxVec | None = None):
         """
         Object to store the results returned by a numeric power flow routine
         :param V: Voltage vector
@@ -131,6 +133,7 @@ class NumericPowerFlowResults:
         self.St_hvdc = St_hvdc
         self.losses_hvdc = losses_hvdc
         self.loading_hvdc = loading_hvdc
+        self.shunt_y = shunt_y
 
         # convergence metrics
         self.converged = converged

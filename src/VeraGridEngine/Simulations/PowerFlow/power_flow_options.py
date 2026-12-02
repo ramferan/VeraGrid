@@ -29,6 +29,7 @@ class PowerFlowOptions(OptionsTemplate):
         'control_taps_modules',
         'control_taps_phase',
         'control_remote_voltage',
+        'control_shunts',
         'orthogonalize_controls',
         'apply_temperature_correction',
         'branch_impedance_tolerance_mode',
@@ -55,6 +56,7 @@ class PowerFlowOptions(OptionsTemplate):
         GCProp(key="control_taps_modules", tpe=bool),
         GCProp(key="control_taps_phase", tpe=bool),
         GCProp(key="control_remote_voltage", tpe=bool),
+        GCProp(key="control_shunts", tpe=bool),
         GCProp(key="orthogonalize_controls", tpe=bool),
         GCProp(key="apply_temperature_correction", tpe=bool),
         GCProp(key="branch_impedance_tolerance_mode", tpe=BranchImpedanceMode),
@@ -80,6 +82,7 @@ class PowerFlowOptions(OptionsTemplate):
                  control_taps_modules: bool = True,
                  control_taps_phase: bool = True,
                  control_remote_voltage: bool = True,
+                 control_shunts: bool = True,
                  orthogonalize_controls: bool = True,
                  apply_temperature_correction: bool = True,
                  branch_impedance_tolerance_mode=BranchImpedanceMode.Specified,
@@ -138,6 +141,8 @@ class PowerFlowOptions(OptionsTemplate):
         self.control_taps_phase = control_taps_phase
 
         self.control_remote_voltage = control_remote_voltage
+
+        self.control_shunts = control_shunts
 
         self.orthogonalize_controls = orthogonalize_controls
 
