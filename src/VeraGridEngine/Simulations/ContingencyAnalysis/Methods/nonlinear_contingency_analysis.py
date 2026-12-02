@@ -215,7 +215,8 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
                                        T=T,
                                        bus_area_indices=bus_area_indices,
                                        area_names=area_names,
-                                       top_n=options.srap_top_n)
+                                       top_n=options.srap_top_n,
+                                       srap_simultaneous=options.srap_simultaneous)
         finally:
             nc.set_con_or_ra_status(contingencies, revert=True)
 
