@@ -417,3 +417,175 @@ def test_srap_deadband_does_not_mark_solved_or_accumulate_usage_and_options_alia
     assert e.post_srap_flow < e.post_contingency_flow
 
 
+def test_srap_simultaneous_shares_budget_across_two_overloaded_branches():
+    """Simultaneous SRAP shares srap_max_power across all overloaded branches in one contingency."""
+    import VeraGridEngine.api as gce
+    from VeraGridEngine.enumerations import ContingencyOperationTypes
+
+    grid = gce.MultiCircuit()
+    b0 = gce.Bus('Slack', is_slack=True)
+    b_a = gce.Bus('BusA')
+    b_b = gce.Bus('BusB')
+    for b in (b0, b_a, b_b):
+        grid.add_bus(b)
+
+    grid.add_generator(b0, gce.Generator('G0', P=0.0, srap_enabled=False))
+    grid.add_generator(b_a, gce.Generator('GenA', P=65.0, srap_enabled=True))
+    grid.add_generator(b_b, gce.Generator('GenB', P=65.0, srap_enabled=True))
+
+    l_a1 = gce.Line(b0, b_a, name='L_A1', r=0.0, x=0.01, rate=45.0, contingency_factor=1.0, protection_rating_factor=2.0)
+    l_a2 = gce.Line(b0, b_a, name='L_A2', r=0.0, x=0.01, rate=45.0, contingency_factor=1.0, protection_rating_factor=2.0)
+    l_b1 = gce.Line(b0, b_b, name='L_B1', r=0.0, x=0.01, rate=45.0, contingency_factor=1.0, protection_rating_factor=2.0)
+    l_b2 = gce.Line(b0, b_b, name='L_B2', r=0.0, x=0.01, rate=45.0, contingency_factor=1.0, protection_rating_factor=2.0)
+    for l in (l_a1, l_a2, l_b1, l_b2):
+        grid.add_line(l)
+
+    cg = gce.ContingencyGroup(name='Double_Corridor_Trip')
+    grid.add_contingency_group(cg)
+    grid.add_contingency(gce.Contingency(device=l_a2, name='Trip_A2', prop=ContingencyOperationTypes.Active, value=0, group=cg))
+    grid.add_contingency(gce.Contingency(device=l_b2, name='Trip_B2', prop=ContingencyOperationTypes.Active, value=0, group=cg))
+
+    # Each branch needs 20 MW relief (40 MW total); budget=25 MW can only solve at most one branch.
+    opts_indep = ContingencyAnalysisOptions(
+        use_srap=True, srap_max_power=25.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=False
+    )
+    res_indep = ContingencyAnalysisDriver(grid=grid, options=opts_indep, engine=EngineType.VeraGrid)
+    res_indep.run()
+    assert sum(e.solved_by_srap for e in res_indep.results.report.entries) == 2
+
+    opts_sim_25 = ContingencyAnalysisOptions(
+        use_srap=True, srap_max_power=25.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=True
+    )
+    res_sim_25 = ContingencyAnalysisDriver(grid=grid, options=opts_sim_25, engine=EngineType.VeraGrid)
+    res_sim_25.run()
+    assert sum(e.solved_by_srap for e in res_sim_25.results.report.entries) == 1
+    assert res_sim_25.results.srap_used_power.sum() <= 25.0 + 1e-6
+
+    # With 45 MW shared budget (>= 40 MW needed), both are solved jointly and used power == 40 MW
+    opts_sim_45 = ContingencyAnalysisOptions(
+        use_srap=True, srap_max_power=45.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=True
+    )
+    res_sim_45 = ContingencyAnalysisDriver(grid=grid, options=opts_sim_45, engine=EngineType.VeraGrid)
+    res_sim_45.run()
+    assert all(e.solved_by_srap for e in res_sim_45.results.report.entries)
+    assert all(e.post_srap_flow <= 45.0 + 1e-3 for e in res_sim_45.results.report.entries)
+    assert np.isclose(res_sim_45.results.srap_used_power.sum(), 40.0, atol=1e-4)
+
+
+def test_srap_simultaneous_prevents_secondary_overload_and_shifts_to_safe_bus():
+    """Active-set guard shifts curtailment away from a greedy bus that would overload healthy line L_31."""
+    import VeraGridEngine.api as gce
+    from VeraGridEngine.enumerations import ContingencyOperationTypes
+
+    def _build(g3_srap_enabled: bool):
+        grid = gce.MultiCircuit()
+        b0 = gce.Bus('Slack', is_slack=True)
+        b1 = gce.Bus('B1')
+        b3 = gce.Bus('B3')
+        for b in (b0, b1, b3):
+            grid.add_bus(b)
+
+        grid.add_generator(b0, gce.Generator('G0', P=0.0, srap_enabled=False))
+        grid.add_generator(b1, gce.Generator('G1_unsafe', P=50.0, srap_enabled=True))
+        grid.add_load(b1, gce.Load('L1', P=45.0))
+        grid.add_generator(b3, gce.Generator('G3_safe', P=190.0, srap_enabled=g3_srap_enabled))
+
+        l_01a = gce.Line(b0, b1, name='L_01a', r=0.0, x=0.03, rate=32.0, contingency_factor=1.0, protection_rating_factor=2.0)
+        l_01b = gce.Line(b0, b1, name='L_01b', r=0.0, x=0.03, rate=100.0, contingency_factor=1.0, protection_rating_factor=2.0)
+        l_b = gce.Line(b0, b3, name='L_B', r=0.0, x=0.01, rate=300.0, contingency_factor=1.0)
+        l_31 = gce.Line(b3, b1, name='L_31', r=0.0, x=0.01, rate=50.0, contingency_factor=0.8)  # con_rate = 40.0
+        for l in (l_01a, l_01b, l_b, l_31):
+            grid.add_line(l)
+
+        cg = gce.ContingencyGroup(name='Trip_L01b')
+        grid.add_contingency_group(cg)
+        grid.add_contingency(gce.Contingency(device=l_01b, name='Trip_L01b', prop=ContingencyOperationTypes.Active, value=0, group=cg))
+        return grid
+
+    # Non-simultaneous greedy picks [0, 20, 0] -> pushes L_31 from 35 to 47 > 40!
+    res_greedy = ContingencyAnalysisDriver(
+        grid=_build(True),
+        options=ContingencyAnalysisOptions(
+            use_srap=True, srap_max_power=100.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=False
+        ),
+        engine=EngineType.VeraGrid,
+    )
+    res_greedy.run()
+    assert np.allclose(res_greedy.results.srap_used_power.sum(axis=0), [0.0, 20.0, 0.0], atol=1e-4)
+
+    # Simultaneous active-set guard catches secondary overload on L_31 and shifts to [0, 13, 14]
+    res_safe = ContingencyAnalysisDriver(
+        grid=_build(True),
+        options=ContingencyAnalysisOptions(
+            use_srap=True, srap_max_power=100.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=True
+        ),
+        engine=EngineType.VeraGrid,
+    )
+    res_safe.run()
+    e_safe = [e for e in res_safe.results.report.entries if e.base_name == 'L_01a'][0]
+    assert e_safe.solved_by_srap
+    assert np.isclose(e_safe.post_srap_flow, 32.0, atol=1e-3)
+    assert np.allclose(res_safe.results.srap_used_power.sum(axis=0), [0.0, 13.0, 14.0], atol=1e-4)
+
+    # Without safe alternative G3, active-set refuses to solve L_01a by overloading L_31
+    res_nosafe = ContingencyAnalysisDriver(
+        grid=_build(False),
+        options=ContingencyAnalysisOptions(
+            use_srap=True, srap_max_power=100.0, contingency_method=ContingencyMethod.Linear, srap_simultaneous=True
+        ),
+        engine=EngineType.VeraGrid,
+    )
+    res_nosafe.run()
+    e_nosafe = [e for e in res_nosafe.results.report.entries if e.base_name == 'L_01a'][0]
+    assert not e_nosafe.solved_by_srap
+    assert np.allclose(res_nosafe.results.srap_used_power, 0.0)
+
+
+def test_srap_simultaneous_ac_mva_overloads():
+    """Simultaneous SRAP solves two AC MVA-overloaded branches jointly."""
+    import VeraGridEngine.api as gce
+    from VeraGridEngine.enumerations import ContingencyOperationTypes, GeneratorControlMode, SolverType
+    from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
+
+    grid = gce.MultiCircuit()
+    b0 = gce.Bus('Slack', Vnom=110.0, is_slack=True)
+    b_a = gce.Bus('BusA', Vnom=110.0)
+    b_b = gce.Bus('BusB', Vnom=110.0)
+    for b in (b0, b_a, b_b):
+        grid.add_bus(b)
+
+    grid.add_generator(b0, gce.Generator('G0', P=0.0, vset=1.0, srap_enabled=False))
+    grid.add_generator(b_a, gce.Generator('GenA', P=150.0, Q=0.0, control_mode=GeneratorControlMode.Q, srap_enabled=True))
+    grid.add_load(b_a, gce.Load('LoadA', P=60.0, Q=60.0))
+    grid.add_generator(b_b, gce.Generator('GenB', P=150.0, Q=0.0, control_mode=GeneratorControlMode.Q, srap_enabled=True))
+    grid.add_load(b_b, gce.Load('LoadB', P=60.0, Q=60.0))
+
+    l_a1 = gce.Line(b0, b_a, name='L_A1', r=0.001, x=0.01, rate=100.0, contingency_factor=1.0, protection_rating_factor=1.5)
+    l_a2 = gce.Line(b0, b_a, name='L_A2', r=0.001, x=0.01, rate=100.0, contingency_factor=1.0, protection_rating_factor=1.5)
+    l_b1 = gce.Line(b0, b_b, name='L_B1', r=0.001, x=0.01, rate=100.0, contingency_factor=1.0, protection_rating_factor=1.5)
+    l_b2 = gce.Line(b0, b_b, name='L_B2', r=0.001, x=0.01, rate=100.0, contingency_factor=1.0, protection_rating_factor=1.5)
+    for l in (l_a1, l_a2, l_b1, l_b2):
+        grid.add_line(l)
+
+    cg = gce.ContingencyGroup(name='Double_AC_Trip')
+    grid.add_contingency_group(cg)
+    grid.add_contingency(gce.Contingency(device=l_a2, name='Trip_A2', prop=ContingencyOperationTypes.Active, value=0, group=cg))
+    grid.add_contingency(gce.Contingency(device=l_b2, name='Trip_B2', prop=ContingencyOperationTypes.Active, value=0, group=cg))
+
+    opts = ContingencyAnalysisOptions(
+        use_srap=True,
+        srap_max_power=500.0,
+        srap_deadband=0.0,
+        srap_simultaneous=True,
+        contingency_method=ContingencyMethod.PowerFlow,
+        pf_options=PowerFlowOptions(solver_type=SolverType.NR, retry_with_other_methods=False),
+    )
+    drv = ContingencyAnalysisDriver(grid=grid, options=opts, engine=EngineType.VeraGrid)
+    drv.run()
+    entries = [e for e in drv.results.report.entries if e.base_name in ('L_A1', 'L_B1')]
+    assert len(entries) == 2
+    assert all(e.solved_by_srap for e in entries)
+    assert all(np.isclose(e.post_srap_flow, 100.0, atol=1e-3) for e in entries)
+
+
+

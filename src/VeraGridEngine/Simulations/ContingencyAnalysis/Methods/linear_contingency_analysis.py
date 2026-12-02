@@ -258,7 +258,8 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                                    T=T,
                                    bus_area_indices=bus_area_indices,
                                    area_names=area_names,
-                                   top_n=options.srap_top_n)
+                                   top_n=options.srap_top_n,
+                                   srap_simultaneous=options.srap_simultaneous)
 
         # report progress
         if t is None:
@@ -450,7 +451,8 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                                    T=T,
                                    bus_area_indices=bus_area_indices,
                                    area_names=area_names,
-                                   top_n=options.srap_top_n)
+                                   top_n=options.srap_top_n,
+                                   srap_simultaneous=options.srap_simultaneous)
 
         # report progress
         if t is None:

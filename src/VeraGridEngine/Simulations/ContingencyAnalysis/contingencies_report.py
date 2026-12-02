@@ -11,7 +11,10 @@ from VeraGridEngine.basic_structures import IntVec, StrMat, StrVec, Vec, Mat
 from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Devices import ContingencyGroup
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearMultiContingency
-from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.srap import BusesForSrap
+from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.srap import (
+    BusesForSrap,
+    solve_simultaneous_srap,
+)
 from VeraGridEngine.Utils.Sparse.csc_numba import get_sparse_array_numba
 
 
@@ -65,6 +68,106 @@ def get_ptdf_comp(mon_br_idx: int, branch_indices: IntVec, mlodf_factors: csc_ma
     # ok = np.allclose(res, PTDFc[0, :], atol=1e-6)
 
     return res
+
+
+def _compute_single_ptdfc(m: int, multi_contingency: LinearMultiContingency | None, PTDF: Mat) -> Vec:
+    """Compute full post-contingency PTDF sensitivity vector for monitored branch ``m``."""
+    if multi_contingency is None:
+        return PTDF[m, :].copy()
+    ptdfc = get_ptdf_comp(
+        mon_br_idx=m,
+        branch_indices=multi_contingency.branch_indices,
+        mlodf_factors=multi_contingency.mlodf_factors,
+        PTDF=PTDF,
+    )
+    if multi_contingency.island_disconnected_buses is not None:
+        ptdfc[multi_contingency.island_disconnected_buses] = 0.0
+    return ptdfc
+
+
+def _compute_ptdf_submatrix(
+        rows: IntVec,
+        cols: IntVec,
+        multi_contingency: LinearMultiContingency | None,
+        PTDF: Mat,
+) -> Mat:
+    """Compute post-contingency ``PTDFc[rows, cols]`` submatrix without materializing the full matrix."""
+    if len(rows) == 0 or len(cols) == 0:
+        return np.zeros((len(rows), len(cols)), dtype=float)
+    res = PTDF[np.ix_(rows, cols)].copy()
+    if multi_contingency is not None:
+        if len(multi_contingency.branch_indices) > 0:
+            mlodf_sub = multi_contingency.mlodf_factors[rows, :]
+            ptdf_con = PTDF[np.ix_(multi_contingency.branch_indices, cols)]
+            res += mlodf_sub @ ptdf_con
+        if (multi_contingency.island_disconnected_buses is not None
+                and len(multi_contingency.island_disconnected_buses) > 0):
+            disc_mask = np.isin(cols, multi_contingency.island_disconnected_buses)
+            if np.any(disc_mask):
+                res[:, disc_mask] = 0.0
+    return res
+
+
+def _collect_helpful_buses(ptdfc_row: Vec, p_c: float, available_power: Vec, top_n: int) -> IntVec:
+    """Return up to ``top_n`` bus indices whose curtailment reduces ``|p_c|``."""
+    if p_c > 0.0:
+        cand = np.where((ptdfc_row >= 1e-3) & (available_power > 0.0))[0]
+        if len(cand) > top_n:
+            order = np.argsort(-ptdfc_row[cand], kind='stable')[:top_n]
+            return cand[order]
+        return cand
+    elif p_c < 0.0:
+        cand = np.where((ptdfc_row <= -1e-3) & (available_power > 0.0))[0]
+        if len(cand) > top_n:
+            order = np.argsort(ptdfc_row[cand], kind='stable')[:top_n]
+            return cand[order]
+        return cand
+    return np.zeros(0, dtype=int)
+
+
+def _build_secondary_guards(
+        mon_idx: IntVec,
+        nc: NumericalCircuit,
+        contingency_flows: Vec,
+        multi_contingency: LinearMultiContingency | None,
+        excluded_branches: IntVec,
+):
+    """Identify healthy monitored branches and their active-power headroom under contingency."""
+    active_mon = mon_idx[nc.passive_branch_data.active[mon_idx].astype(bool)]
+    if len(active_mon) == 0:
+        empty_i = np.zeros(0, dtype=int)
+        empty_f = np.zeros(0, dtype=float)
+        return empty_i, empty_f, empty_f
+
+    exclude = set(int(x) for x in excluded_branches)
+    if multi_contingency is not None:
+        exclude.update(int(x) for x in multi_contingency.branch_indices)
+        if multi_contingency.island_zero_branches is not None:
+            exclude.update(int(x) for x in multi_contingency.island_zero_branches)
+
+    sec_branches = np.array([int(b) for b in active_mon if int(b) not in exclude], dtype=int)
+    if len(sec_branches) == 0:
+        empty_f = np.zeros(0, dtype=float)
+        return sec_branches, empty_f, empty_f
+
+    sec_flows = contingency_flows[sec_branches]
+    con_rates = nc.passive_branch_data.contingency_rates[sec_branches]
+    healthy = np.abs(sec_flows) <= (con_rates + 1e-6)
+    sec_branches = sec_branches[healthy]
+    if len(sec_branches) == 0:
+        empty_f = np.zeros(0, dtype=float)
+        return sec_branches, empty_f, empty_f
+
+    sec_flows = sec_flows[healthy]
+    con_rates = con_rates[healthy]
+    sec_p_c = sec_flows.real.astype(float)
+    sec_q_c = sec_flows.imag.astype(float)
+    sec_p_limit = np.where(
+        np.abs(sec_q_c) < con_rates,
+        np.sqrt(np.maximum(con_rates * con_rates - sec_q_c * sec_q_c, 0.0)),
+        np.abs(sec_p_c),
+    )
+    return sec_branches, sec_p_c, sec_p_limit
 
 
 class ContingencyTableEntry:
@@ -623,7 +726,8 @@ class ContingencyResultsReport:
                 bus_area_indices: IntVec | None = None,
                 area_names: Vec = None,
                 top_n: int = 5,
-                detailed_massive_report: bool = True):
+                detailed_massive_report: bool = True,
+                srap_simultaneous: bool = True):
         """
         Analyze contingency results and add them to the report
         :param t: time index
@@ -687,6 +791,11 @@ class ContingencyResultsReport:
                    & (_cflow_sel > _bflow_sel))
         candidate_branches = mon_idx[_screen]
 
+        # Pass 1: classify overloaded candidate branches and identify simultaneous-SRAP items
+        records = []
+        prim_record_indices = []
+        prim_ptdfc_rows = {}
+
         for m in candidate_branches:  # for each branch actually overloaded by this contingency
 
             if area_names is None:
@@ -702,21 +811,16 @@ class ContingencyResultsReport:
 
             c_flow = abs(contingency_flows[m])
             b_flow = abs(base_flow[m])
-
             c_load = abs(contingency_loadings[m])
 
             rate_nx_pu = nc.passive_branch_data.contingency_rates[m] / (nc.passive_branch_data.rates[m] + 1e-9)
             rate_srap_pu = srap_ratings[m] / (nc.passive_branch_data.rates[m] + 1e-9)
 
-            # Affected by contingency?
             affected_by_cont1 = contingency_flows[m] != base_flow[m]
             affected_by_cont2 = c_flow / (b_flow + 1e-9) - 1 > contingency_deadband
 
-            # Only study if the flow is affected enough by contingency,
-            # if it produces an overload, and if the variation affects negatively to the flow
             if affected_by_cont1 and affected_by_cont2 and c_load > 1 and c_flow > b_flow:
 
-                # Conditions to set behavior
                 if 1 < c_load <= rate_nx_pu:
                     ov_status = 1
                     msg_ov = 'Overload acceptable'
@@ -725,25 +829,22 @@ class ContingencyResultsReport:
                     solved_by_srap = False
                     post_srap_flow = c_flow
                     max_srap_power = 0.0
-
                 elif rate_nx_pu < c_load <= rate_srap_pu:
                     ov_status = 2
-                    msg_ov = 'Overload not acceptable'  # Overwritten if solved
-                    cond_srap = True  # Srap aplicable
+                    msg_ov = 'Overload not acceptable'
+                    cond_srap = True
                     msg_srap = 'SRAP applicable'
                     solved_by_srap = False
-                    post_srap_flow = c_flow  # Overwritten if srap activated
+                    post_srap_flow = c_flow
                     max_srap_power = 0.0
-
                 elif rate_srap_pu < c_load <= rate_srap_pu + srap_deadband / 100:
                     ov_status = 3
                     msg_ov = 'Overload not acceptable'
                     cond_srap = True
                     msg_srap = 'SRAP not applicable'
                     solved_by_srap = False
-                    post_srap_flow = c_flow  # Overwritten if srap activated
+                    post_srap_flow = c_flow
                     max_srap_power = 0.0
-
                 elif c_load > rate_srap_pu + srap_deadband / 100:
                     ov_status = 4
                     msg_ov = 'Overload not acceptable'
@@ -761,103 +862,250 @@ class ContingencyResultsReport:
                     max_srap_power = -99999.999
                     solved_by_srap = False
 
+                rate_goal = (
+                    nc.passive_branch_data.rates[m]
+                    if srap_revert_to_nominal_rating
+                    else nc.passive_branch_data.contingency_rates[m]
+                )
+                c_flow_cx = complex(contingency_flows[m])
+                p_c = float(c_flow_cx.real)
+                q_c = float(c_flow_cx.imag)
+                p_limit = 0.0
+
+                is_primary_srap = (
+                    using_srap
+                    and cond_srap
+                    and ov_status == 2
+                    and abs(q_c) < rate_goal
+                )
+
                 if using_srap and cond_srap:
-
-                    if multi_contingency is None:
-                        PTDFc = PTDF[m, :].copy()
-                    else:
-                        # compute the sensitivities for the monitored line with all buses
-                        # PTDFc = MLODF[m, βδ] x PTDF[βδ, :] + PTDF[m, :]
-                        PTDFc = get_ptdf_comp(mon_br_idx=m,
-                                              branch_indices=multi_contingency.branch_indices,
-                                              mlodf_factors=multi_contingency.mlodf_factors,
-                                              PTDF=PTDF)
-                        if multi_contingency.island_disconnected_buses is not None:
-                            PTDFc[multi_contingency.island_disconnected_buses] = 0.0
-
-                    # information about the buses that we can use for SRAP
-                    sensitivities, indices = get_sparse_array_numba(PTDFc, threshold=1e-3)
-                    buses_for_srap = BusesForSrap(branch_idx=m,
-                                                  bus_indices=indices,
-                                                  sensitivities=sensitivities)
-
-                    if srap_revert_to_nominal_rating:
-                        rate_goal = nc.passive_branch_data.rates[m]
-
-                    else:
-                        rate_goal = nc.passive_branch_data.contingency_rates[m]
-
-                    c_flow_cx = complex(contingency_flows[m])
-                    p_c = float(c_flow_cx.real)
-                    q_c = float(c_flow_cx.imag)
-
-                    if abs(q_c) < 1e-12:
-                        solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
-                            c_flow=p_c,
-                            rating=rate_goal,
-                            srap_pmax_mw=srap_max_power,
-                            available_power=available_power,
+                    if not srap_simultaneous or not is_primary_srap:
+                        PTDFc = _compute_single_ptdfc(m=m, multi_contingency=multi_contingency, PTDF=PTDF)
+                        sensitivities, indices = get_sparse_array_numba(PTDFc, threshold=1e-3)
+                        buses_for_srap = BusesForSrap(
                             branch_idx=m,
-                            top_n=top_n,
-                            srap_used_power=srap_used_power,
-                            record_usage=(ov_status == 2),
+                            bus_indices=indices,
+                            sensitivities=sensitivities,
                         )
-                        post_srap_flow = max(abs(p_c) - abs(max_srap_power), 0.0)
-                    elif abs(q_c) >= rate_goal:
-                        _, max_srap_power = buses_for_srap.is_solvable(
-                            c_flow=p_c,
-                            rating=0.0,
-                            srap_pmax_mw=srap_max_power,
-                            available_power=available_power,
-                            branch_idx=m,
-                            top_n=top_n,
-                            srap_used_power=srap_used_power,
-                            record_usage=False,
-                        )
-                        solved_srap_raw = False
-                        p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
-                        post_srap_flow = float(np.hypot(p_post, q_c))
-                    else:
-                        p_limit = float(np.sqrt(max(rate_goal * rate_goal - q_c * q_c, 0.0)))
-                        solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
-                            c_flow=p_c,
-                            rating=p_limit,
-                            srap_pmax_mw=srap_max_power,
-                            available_power=available_power,
-                            branch_idx=m,
-                            top_n=top_n,
-                            srap_used_power=srap_used_power,
-                            record_usage=(ov_status == 2),
-                        )
-                        p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
-                        post_srap_flow = float(np.hypot(p_post, q_c))
+                        if abs(q_c) < 1e-12:
+                            solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
+                                c_flow=p_c,
+                                rating=rate_goal,
+                                srap_pmax_mw=srap_max_power,
+                                available_power=available_power,
+                                branch_idx=m,
+                                top_n=top_n,
+                                srap_used_power=srap_used_power,
+                                record_usage=(ov_status == 2),
+                            )
+                            post_srap_flow = max(abs(p_c) - abs(max_srap_power), 0.0)
+                        elif abs(q_c) >= rate_goal:
+                            _, max_srap_power = buses_for_srap.is_solvable(
+                                c_flow=p_c,
+                                rating=0.0,
+                                srap_pmax_mw=srap_max_power,
+                                available_power=available_power,
+                                branch_idx=m,
+                                top_n=top_n,
+                                srap_used_power=srap_used_power,
+                                record_usage=False,
+                            )
+                            solved_srap_raw = False
+                            p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
+                            post_srap_flow = float(np.hypot(p_post, q_c))
+                        else:
+                            p_limit = float(np.sqrt(max(rate_goal * rate_goal - q_c * q_c, 0.0)))
+                            solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
+                                c_flow=p_c,
+                                rating=p_limit,
+                                srap_pmax_mw=srap_max_power,
+                                available_power=available_power,
+                                branch_idx=m,
+                                top_n=top_n,
+                                srap_used_power=srap_used_power,
+                                record_usage=(ov_status == 2),
+                            )
+                            p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
+                            post_srap_flow = float(np.hypot(p_post, q_c))
 
-                    if solved_srap_raw and ov_status == 2:
-                        solved_by_srap = True
-                        msg_ov = 'Overload acceptable'
+                        if solved_srap_raw and ov_status == 2:
+                            solved_by_srap = True
+                            msg_ov = 'Overload acceptable'
+                        else:
+                            solved_by_srap = False
+                            msg_ov = 'Overload not acceptable'
                     else:
-                        solved_by_srap = False
-                        msg_ov = 'Overload not acceptable'
+                        p_limit = (
+                            rate_goal
+                            if abs(q_c) < 1e-12
+                            else float(np.sqrt(max(rate_goal * rate_goal - q_c * q_c, 0.0)))
+                        )
+                        prim_record_indices.append(len(records))
 
-                if detailed_massive_report:
-                    self.add(time_index=t if t is not None else 0,
-                             t_prob=t_prob,
-                             mon_idx=m,
-                             con_group_idx=contingency_group_idx,
-                             area_from=area_from,
-                             area_to=area_to,
-                             base_name=nc.passive_branch_data.names[m],
-                             contingency_name=contingency_group.name,
-                             base_rating=nc.passive_branch_data.rates[m],
-                             contingency_rating=nc.passive_branch_data.contingency_rates[m],
-                             srap_rating=srap_ratings[m],
-                             base_flow=abs(b_flow),
-                             post_contingency_flow=abs(c_flow),
-                             post_srap_flow=post_srap_flow,
-                             base_loading=abs(base_loading[m]),
-                             post_contingency_loading=abs(contingency_loadings[m]),
-                             post_srap_loading=post_srap_flow / (nc.passive_branch_data.rates[m] + 1e-9),
-                             msg_ov=msg_ov,
-                             msg_srap=msg_srap,
-                             srap_power=abs(max_srap_power),
-                             solved_by_srap=solved_by_srap)
+                records.append({
+                    "m": m,
+                    "area_from": area_from,
+                    "area_to": area_to,
+                    "c_flow": c_flow,
+                    "b_flow": b_flow,
+                    "c_load": c_load,
+                    "p_c": p_c,
+                    "q_c": q_c,
+                    "p_limit": p_limit,
+                    "msg_ov": msg_ov,
+                    "msg_srap": msg_srap,
+                    "post_srap_flow": post_srap_flow,
+                    "max_srap_power": max_srap_power,
+                    "solved_by_srap": solved_by_srap,
+                })
+
+        # Pass 2: simultaneous active-set SRAP with secondary-overload guard
+        if using_srap and srap_simultaneous and len(prim_record_indices) > 0:
+            prim_m_excl = np.array([records[idx]["m"] for idx in prim_record_indices], dtype=int)
+            sec_branches, sec_p_c, sec_p_limit = _build_secondary_guards(
+                mon_idx=mon_idx,
+                nc=nc,
+                contingency_flows=contingency_flows,
+                multi_contingency=multi_contingency,
+                excluded_branches=prim_m_excl,
+            )
+
+            use_lp = len(prim_record_indices) >= 2
+            if not use_lp:
+                # Single-branch fast path with one-shot secondary overload verification
+                rec = records[prim_record_indices[0]]
+                m0 = rec["m"]
+                ptdfc0 = _compute_single_ptdfc(m=m0, multi_contingency=multi_contingency, PTDF=PTDF)
+                prim_ptdfc_rows[m0] = ptdfc0
+                sens0, idx0 = get_sparse_array_numba(ptdfc0, threshold=1e-3)
+                buses0 = BusesForSrap(branch_idx=m0, bus_indices=idx0, sensitivities=sens0)
+                solved0, relief0, used_buses0, p_used0 = buses0.compute_greedy_curtailment(
+                    c_flow=rec["p_c"],
+                    rating=rec["p_limit"],
+                    srap_pmax_mw=srap_max_power,
+                    available_power=available_power,
+                    top_n=top_n,
+                )
+                sec_violated = False
+                if solved0 and len(sec_branches) > 0 and len(used_buses0) > 0:
+                    sec_ptdf_used = _compute_ptdf_submatrix(
+                        rows=sec_branches,
+                        cols=used_buses0,
+                        multi_contingency=multi_contingency,
+                        PTDF=PTDF,
+                    )
+                    sec_violated = bool(np.any(np.abs(sec_p_c - sec_ptdf_used @ p_used0) > sec_p_limit + 1e-4))
+
+                if sec_violated:
+                    use_lp = True
+                else:
+                    rec["max_srap_power"] = abs(relief0)
+                    p_post0 = max(abs(rec["p_c"]) - abs(relief0), 0.0)
+                    rec["post_srap_flow"] = (
+                        p_post0 if abs(rec["q_c"]) < 1e-12 else float(np.hypot(p_post0, rec["q_c"]))
+                    )
+                    if solved0:
+                        rec["solved_by_srap"] = True
+                        rec["msg_ov"] = 'Overload acceptable'
+                        if srap_used_power is not None and len(used_buses0) > 0:
+                            srap_used_power[m0, used_buses0] += p_used0
+
+            if use_lp:
+                cand_set: set[int] = set()
+                prim_ptdfc_list = []
+                prim_m_arr = np.array([records[idx]["m"] for idx in prim_record_indices], dtype=int)
+                prim_p_arr = np.array([records[idx]["p_c"] for idx in prim_record_indices], dtype=float)
+                prim_lim_arr = np.array([records[idx]["p_limit"] for idx in prim_record_indices], dtype=float)
+
+                for r_pos, rec_idx in enumerate(prim_record_indices):
+                    rec = records[rec_idx]
+                    m_r = rec["m"]
+                    ptdfc_r = prim_ptdfc_rows.get(m_r)
+                    if ptdfc_r is None:
+                        ptdfc_r = _compute_single_ptdfc(m=m_r, multi_contingency=multi_contingency, PTDF=PTDF)
+                        prim_ptdfc_rows[m_r] = ptdfc_r
+                    prim_ptdfc_list.append(ptdfc_r)
+                    cand_r = _collect_helpful_buses(ptdfc_r, rec["p_c"], available_power, top_n)
+                    cand_set.update(int(b) for b in cand_r)
+
+                cand_buses = np.array(sorted(cand_set), dtype=int)
+                if len(cand_buses) > 0:
+                    prim_ptdf_mat = np.vstack([row[cand_buses] for row in prim_ptdfc_list])
+                    sec_ptdf_mat = _compute_ptdf_submatrix(
+                        rows=sec_branches,
+                        cols=cand_buses,
+                        multi_contingency=multi_contingency,
+                        PTDF=PTDF,
+                    )
+                    solved_mask, relief_vec, u_vec, _ = solve_simultaneous_srap(
+                        prim_ptdf=prim_ptdf_mat,
+                        prim_p_c=prim_p_arr,
+                        prim_p_limit=prim_lim_arr,
+                        cand_avail=available_power[cand_buses],
+                        srap_pmax_mw=srap_max_power,
+                        sec_ptdf=sec_ptdf_mat,
+                        sec_p_c=sec_p_c,
+                        sec_p_limit=sec_p_limit,
+                    )
+                else:
+                    n_prim = len(prim_record_indices)
+                    solved_mask = np.zeros(n_prim, dtype=bool)
+                    relief_vec = np.zeros(n_prim, dtype=float)
+                    u_vec = np.zeros(0, dtype=float)
+
+                for r_pos, rec_idx in enumerate(prim_record_indices):
+                    rec = records[rec_idx]
+                    rel_r = float(relief_vec[r_pos])
+                    p_post_r = rec["p_c"] - rel_r
+                    rec["max_srap_power"] = abs(rel_r)
+                    rec["post_srap_flow"] = (
+                        abs(p_post_r)
+                        if abs(rec["q_c"]) < 1e-12
+                        else float(np.hypot(p_post_r, rec["q_c"]))
+                    )
+                    if bool(solved_mask[r_pos]):
+                        rec["solved_by_srap"] = True
+                        rec["msg_ov"] = 'Overload acceptable'
+                    else:
+                        rec["solved_by_srap"] = False
+                        rec["msg_ov"] = 'Overload not acceptable'
+
+                if srap_used_power is not None and len(cand_buses) > 0 and np.any(u_vec > 0.0) and np.any(solved_mask):
+                    ov_weights = np.maximum(np.abs(prim_p_arr) - prim_lim_arr, 0.0)
+                    solved_weights = np.where(solved_mask, ov_weights, 0.0)
+                    w_sum = float(np.sum(solved_weights))
+                    if w_sum > 1e-12:
+                        weights = solved_weights / w_sum
+                    else:
+                        n_s = float(np.count_nonzero(solved_mask))
+                        weights = np.where(solved_mask, 1.0 / n_s, 0.0)
+                    for r_pos, rec_idx in enumerate(prim_record_indices):
+                        if weights[r_pos] > 0.0:
+                            srap_used_power[records[rec_idx]["m"], cand_buses] += weights[r_pos] * u_vec
+
+        # Pass 3: emit entries preserving candidate branch order
+        if detailed_massive_report:
+            for rec in records:
+                m = rec["m"]
+                self.add(time_index=t if t is not None else 0,
+                         t_prob=t_prob,
+                         mon_idx=m,
+                         con_group_idx=contingency_group_idx,
+                         area_from=rec["area_from"],
+                         area_to=rec["area_to"],
+                         base_name=nc.passive_branch_data.names[m],
+                         contingency_name=contingency_group.name,
+                         base_rating=nc.passive_branch_data.rates[m],
+                         contingency_rating=nc.passive_branch_data.contingency_rates[m],
+                         srap_rating=srap_ratings[m],
+                         base_flow=abs(rec["b_flow"]),
+                         post_contingency_flow=abs(rec["c_flow"]),
+                         post_srap_flow=rec["post_srap_flow"],
+                         base_loading=abs(base_loading[m]),
+                         post_contingency_loading=abs(contingency_loadings[m]),
+                         post_srap_loading=rec["post_srap_flow"] / (nc.passive_branch_data.rates[m] + 1e-9),
+                         msg_ov=rec["msg_ov"],
+                         msg_srap=rec["msg_srap"],
+                         srap_power=abs(rec["max_srap_power"]),
+                         solved_by_srap=rec["solved_by_srap"])
