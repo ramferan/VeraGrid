@@ -763,13 +763,17 @@ class ContingencyResultsReport:
 
                 if using_srap and cond_srap:
 
-                    # compute the sensitivities for the monitored line with all buses
-                    # PTDFc = MLODF[m, βδ] x PTDF[βδ, :] + PTDF[m, :]
-                    # PTDFc = multi_contingency.mlodf_factors[m, :] @ PTDF[multi_contingency.branch_indices, :] + PTDF[m, :]
-                    PTDFc = get_ptdf_comp(mon_br_idx=m,
-                                          branch_indices=multi_contingency.branch_indices,
-                                          mlodf_factors=multi_contingency.mlodf_factors,
-                                          PTDF=PTDF)
+                    if multi_contingency is None:
+                        PTDFc = PTDF[m, :].copy()
+                    else:
+                        # compute the sensitivities for the monitored line with all buses
+                        # PTDFc = MLODF[m, βδ] x PTDF[βδ, :] + PTDF[m, :]
+                        PTDFc = get_ptdf_comp(mon_br_idx=m,
+                                              branch_indices=multi_contingency.branch_indices,
+                                              mlodf_factors=multi_contingency.mlodf_factors,
+                                              PTDF=PTDF)
+                        if multi_contingency.island_disconnected_buses is not None:
+                            PTDFc[multi_contingency.island_disconnected_buses] = 0.0
 
                     # information about the buses that we can use for SRAP
                     sensitivities, indices = get_sparse_array_numba(PTDFc, threshold=1e-3)
@@ -783,23 +787,56 @@ class ContingencyResultsReport:
                     else:
                         rate_goal = nc.passive_branch_data.contingency_rates[m]
 
-                    solved_by_srap, max_srap_power = buses_for_srap.is_solvable(
-                        c_flow=contingency_flows[m].real,  # the real part because it must have the sign
-                        rating=rate_goal,
-                        srap_pmax_mw=srap_max_power,
-                        available_power=available_power,
-                        branch_idx=m,
-                        top_n=top_n,
-                        srap_used_power=srap_used_power
-                    )
+                    c_flow_cx = complex(contingency_flows[m])
+                    p_c = float(c_flow_cx.real)
+                    q_c = float(c_flow_cx.imag)
 
-                    post_srap_flow = abs(c_flow) - abs(max_srap_power)
-                    if post_srap_flow < 0:
-                        post_srap_flow = 0.0
+                    if abs(q_c) < 1e-12:
+                        solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
+                            c_flow=p_c,
+                            rating=rate_goal,
+                            srap_pmax_mw=srap_max_power,
+                            available_power=available_power,
+                            branch_idx=m,
+                            top_n=top_n,
+                            srap_used_power=srap_used_power,
+                            record_usage=(ov_status == 2),
+                        )
+                        post_srap_flow = max(abs(p_c) - abs(max_srap_power), 0.0)
+                    elif abs(q_c) >= rate_goal:
+                        _, max_srap_power = buses_for_srap.is_solvable(
+                            c_flow=p_c,
+                            rating=0.0,
+                            srap_pmax_mw=srap_max_power,
+                            available_power=available_power,
+                            branch_idx=m,
+                            top_n=top_n,
+                            srap_used_power=srap_used_power,
+                            record_usage=False,
+                        )
+                        solved_srap_raw = False
+                        p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
+                        post_srap_flow = float(np.hypot(p_post, q_c))
+                    else:
+                        p_limit = float(np.sqrt(max(rate_goal * rate_goal - q_c * q_c, 0.0)))
+                        solved_srap_raw, max_srap_power = buses_for_srap.is_solvable(
+                            c_flow=p_c,
+                            rating=p_limit,
+                            srap_pmax_mw=srap_max_power,
+                            available_power=available_power,
+                            branch_idx=m,
+                            top_n=top_n,
+                            srap_used_power=srap_used_power,
+                            record_usage=(ov_status == 2),
+                        )
+                        p_post = max(abs(p_c) - abs(max_srap_power), 0.0)
+                        post_srap_flow = float(np.hypot(p_post, q_c))
 
-                    if solved_by_srap and ov_status == 2:
+                    if solved_srap_raw and ov_status == 2:
+                        solved_by_srap = True
                         msg_ov = 'Overload acceptable'
                     else:
+                        solved_by_srap = False
                         msg_ov = 'Overload not acceptable'
 
                 if detailed_massive_report:

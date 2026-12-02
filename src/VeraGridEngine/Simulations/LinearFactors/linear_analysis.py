@@ -1392,6 +1392,7 @@ class LinearMultiContingency:
         "island_cut_indices",
         "island_cut_factors",
         "island_zero_branches",
+        "island_disconnected_buses",
         "enabled",
     )
 
@@ -1421,7 +1422,8 @@ class LinearMultiContingency:
                  needs_dc_pf_fallback: bool = False,
                  island_cut_indices: IntVec | None = None,
                  island_cut_factors: sp.csc_matrix | None = None,
-                 island_zero_branches: IntVec | None = None):
+                 island_zero_branches: IntVec | None = None,
+                 island_disconnected_buses: IntVec | None = None):
         """
         Linear multi contingency object
         :param branch_indices: contingency branch indices.
@@ -1514,6 +1516,7 @@ class LinearMultiContingency:
         self.island_cut_indices: IntVec | None = island_cut_indices
         self.island_cut_factors: sp.csc_matrix | None = island_cut_factors
         self.island_zero_branches: IntVec | None = island_zero_branches
+        self.island_disconnected_buses: IntVec | None = island_disconnected_buses
 
         self.enabled: bool = True
 
@@ -2131,22 +2134,22 @@ def _build_analytical_islanding_operator(
         has_h_p3: bool,
         has_v_p3: bool,
         ptdf_threshold: float,
-) -> Tuple[bool, bool, IntVec | None, sp.csc_matrix | None, IntVec | None, Mat | None, Mat | None]:
+) -> Tuple[bool, bool, IntVec | None, sp.csc_matrix | None, IntVec | None, Mat | None, Mat | None, IntVec | None]:
     """
     Build an exact linear boundary-injection operator for islanding contingencies
     whose disconnected component contains no live multi-bus generation island.
 
     :return: (causes_islanding, needs_dc_pf_fallback, cut_indices, cut_factors,
-              zero_branches, hvdc_droop_factors, vsc_droop_factors)
+              zero_branches, hvdc_droop_factors, vsc_droop_factors, island_disconnected_buses)
     """
-    fallback = (True, True, None, None, None, None, None)
+    fallback = (True, True, None, None, None, None, None, None)
 
     if nc is None or len(eff_br_idx) == 0 or has_extra_outages:
         return fallback
 
     eff_list: List[int] = [int(b) for b in eff_br_idx]
     if not any(bool(nc.passive_branch_data.active[b]) for b in eff_list):
-        return (False, False, None, None, None, None, None)
+        return (False, False, None, None, None, None, None, None)
 
     isl_ids = {int(bus_to_island[int(F_all[b])]) for b in eff_list} | {
         int(bus_to_island[int(T_all[b])]) for b in eff_list
@@ -2167,7 +2170,7 @@ def _build_analytical_islanding_operator(
         f_c = int(F_all[c0])
         t_c = int(T_all[c0])
         if f_c == t_c:
-            return (False, False, None, None, None, None, None)
+            return (False, False, None, None, None, None, None, None)
 
         vis_f: set[int] = {f_c}
         vis_t: set[int] = {t_c}
@@ -2179,7 +2182,7 @@ def _build_analytical_islanding_operator(
             for nb_b, br_b in adj_passive[cur_f]:
                 if br_b != c0 and nb_b not in vis_f:
                     if nb_b in vis_t:
-                        return (False, False, None, None, None, None, None)
+                        return (False, False, None, None, None, None, None, None)
                     vis_f.add(nb_b)
                     q_f.append(nb_b)
 
@@ -2187,7 +2190,7 @@ def _build_analytical_islanding_operator(
             for nb_b, br_b in adj_passive[cur_t]:
                 if br_b != c0 and nb_b not in vis_t:
                     if nb_b in vis_f:
-                        return (False, False, None, None, None, None, None)
+                        return (False, False, None, None, None, None, None, None)
                     vis_t.add(nb_b)
                     q_t.append(nb_b)
 
@@ -2209,7 +2212,7 @@ def _build_analytical_islanding_operator(
         disc_buses = set(int(b) for b in island_buses_list[isl]) - visited
 
     if len(disc_buses) == 0:
-        return (False, False, None, None, None, None, None)
+        return (False, False, None, None, None, None, None, None)
 
     if any(b in hvdc_vsc_buses for b in disc_buses):
         return fallback
@@ -2325,6 +2328,7 @@ def _build_analytical_islanding_operator(
         zero_branches,
         island_hvdc_droop,
         island_vsc_droop,
+        np.array(sorted(disc_buses), dtype=int),
     )
 
 
@@ -2962,6 +2966,7 @@ class LinearMultiContingencies:
             island_cut_indices: IntVec | None = None
             island_cut_factors: sp.csc_matrix | None = None
             island_zero_branches: IntVec | None = None
+            island_disconnected_buses: IntVec | None = None
 
             if causes_islanding:
                 op_result = _build_analytical_islanding_operator(
@@ -2995,6 +3000,7 @@ class LinearMultiContingencies:
                     island_zero_branches,
                     island_hvdc_droop,
                     island_vsc_droop,
+                    island_disconnected_buses,
                 ) = op_result
                 if island_cut_indices is not None:
                     if island_hvdc_droop is not None:
@@ -3031,6 +3037,7 @@ class LinearMultiContingencies:
                     island_cut_indices=island_cut_indices,
                     island_cut_factors=island_cut_factors,
                     island_zero_branches=island_zero_branches,
+                    island_disconnected_buses=island_disconnected_buses,
                 )
             )
 

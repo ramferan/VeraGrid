@@ -66,6 +66,7 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
     base_res = multi_island_pf_nc(nc=nc, options=options.pf_options)
 
     results.Sf_base = base_res.Sf
+    base_flows_eff = np.where(np.abs(base_res.Sf) >= np.abs(base_res.St), base_res.Sf, -base_res.St)
 
     if options.use_srap:
 
@@ -73,22 +74,18 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
         linear_analysis = LinearAnalysis(nc=nc,
                                          distributed_slack=options.lin_options.distribute_slack,
                                          correct_values=options.lin_options.correct_values,
+                                         converters_as_setpoint=True,
                                          use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf)
 
         linear_multiple_contingencies.compute(lin=linear_analysis,
                                               ptdf_threshold=options.lin_options.ptdf_threshold,
-                                              lodf_threshold=options.lin_options.lodf_threshold)
+                                              lodf_threshold=options.lin_options.lodf_threshold,
+                                              nc=nc)
 
         PTDF = linear_analysis.PTDF
 
     else:
         PTDF = None
-
-    available_power = (
-        nc.bus_data.srap_available_power
-        if np.any(nc.bus_data.srap_available_power > 0)
-        else nc.generator_data.get_injections_per_bus().real
-    )
 
     # for each contingency group
     for ic, contingency_group in enumerate(linear_multiple_contingencies.contingency_groups_used):
@@ -126,7 +123,7 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
                         t_prob=t_prob,
                         mon_idx=mon_idx,
                         nc=nc,
-                        base_flow=base_res.Sf,
+                        base_flow=base_flows_eff,
                         srap_ratings=nc.passive_branch_data.protection_rates,
                         F=F,
                         T=T,
@@ -158,21 +155,49 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
                     solved_by_srap=False,
                 )
             else:
-                multi_contingency = linear_multiple_contingencies.multi_contingencies[ic] if options.use_srap else None
-
                 # NOTE: this is accounted for to be in the normal rate base in the analyze method
                 contingency_loadings = (
                     np.maximum(np.abs(con_pf_res.Sf), np.abs(con_pf_res.St))
                     / (nc.passive_branch_data.rates + 1e-9)
                 )
+                con_flows_eff = np.where(
+                    np.abs(con_pf_res.Sf) >= np.abs(con_pf_res.St),
+                    con_pf_res.Sf,
+                    -con_pf_res.St,
+                )
+
+                if options.use_srap:
+                    available_power = nc.get_srap_available_power()
+                    mc = linear_multiple_contingencies.multi_contingencies[ic]
+                    ptdf_for_report = PTDF
+                    multi_contingency = mc
+                    if (
+                        mc.needs_dc_pf_fallback
+                        and np.any(
+                            contingency_loadings[mon_idx] * nc.passive_branch_data.rates[mon_idx]
+                            > nc.passive_branch_data.contingency_rates[mon_idx]
+                        )
+                    ):
+                        ptdf_for_report = LinearAnalysis(
+                            nc=nc,
+                            distributed_slack=options.lin_options.distribute_slack,
+                            correct_values=options.lin_options.correct_values,
+                            converters_as_setpoint=True,
+                            use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf,
+                        ).PTDF
+                        multi_contingency = None
+                else:
+                    available_power = None
+                    multi_contingency = None
+                    ptdf_for_report = None
 
                 results.report.analyze(t=t_idx,
                                        t_prob=t_prob,
                                        mon_idx=mon_idx,
                                        nc=nc,
-                                       base_flow=base_res.Sf,
+                                       base_flow=base_flows_eff,
                                        base_loading=np.abs(base_res.loading),
-                                       contingency_flows=con_pf_res.Sf,
+                                       contingency_flows=con_flows_eff,
                                        contingency_loadings=contingency_loadings,
                                        contingency_group_idx=ic,
                                        contingency_group=contingency_group,
@@ -183,7 +208,7 @@ def nonlinear_contingency_analysis(nc: NumericalCircuit,
                                        contingency_deadband=options.contingency_deadband,
                                        srap_revert_to_nominal_rating=options.srap_revert_to_nominal_rating,
                                        multi_contingency=multi_contingency,
-                                       PTDF=PTDF,
+                                       PTDF=ptdf_for_report,
                                        available_power=available_power,
                                        srap_used_power=results.srap_used_power,
                                        F=F,

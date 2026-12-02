@@ -1307,9 +1307,10 @@ def fill_generator_parent(
     data.cost_1[k] = elm.get_Cost_at(t_idx)
     data.cost_2[k] = elm.get_Cost2_at(t_idx)
     data.shift_key[k] = elm.get_shift_key_at(t_idx)
+    data.srap_enabled[k] = bool(elm.get_srap_enabled_at(t_idx))
 
     if data.active[k]:
-        if elm.get_srap_enabled_at(t_idx) and data.p[k] > 0.0:
+        if data.srap_enabled[k] and data.p[k] > 0.0:
             bus_data.srap_available_power[i] += data.p[k]
 
         if control_mode == GeneratorControlMode.V:
@@ -1426,10 +1427,13 @@ def get_generator_data(
         if opf_results is not None:
             # Overwrite P with the OPF results.
             # Need to check if it is time series or a snapshot 
+            prev_p = float(data.p[k])
             if time_series and opf_results.generator_power.ndim == 2:
                 data.p[k] = opf_results.generator_power[t_idx, k] - opf_results.generator_shedding[t_idx, k]
             else:
                 data.p[k] = opf_results.generator_power[k] - opf_results.generator_shedding[k]
+            if data.active[k] and data.srap_enabled[k] and data.bus_idx[k] >= 0:
+                bus_data.srap_available_power[data.bus_idx[k]] += max(float(data.p[k]), 0.0) - max(prev_p, 0.0)
 
     return gen_index_dict
 
@@ -1506,10 +1510,13 @@ def get_battery_data(
         if opf_results is not None:
             # overwrite P with the OPF results.
             # Need to discern between time series and single snapshot
+            prev_p = float(data.p[k])
             if time_series and opf_results.battery_power.ndim == 2:
                 data.p[k] = opf_results.battery_power[t_idx, k]
             else:
                 data.p[k] = opf_results.battery_power[k]
+            if data.active[k] and data.srap_enabled[k] and data.bus_idx[k] >= 0:
+                bus_data.srap_available_power[data.bus_idx[k]] += max(float(data.p[k]), 0.0) - max(prev_p, 0.0)
 
 
 def fill_parent_branch(i: int,

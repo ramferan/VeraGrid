@@ -70,6 +70,29 @@ def _compute_linear_base_flows(nc: NumericalCircuit,
     return flows_n
 
 
+def _compute_post_contingency_ptdf(
+        nc: NumericalCircuit,
+        options: ContingencyAnalysisOptions,
+        c_flow: Vec,
+        mon_idx: IntVec,
+        default_ptdf: Mat,
+        multi_contingency,
+):
+    """Compute direct post-contingency PTDF when islanding fallback encounters contingency-rate overloads."""
+    if np.any(np.abs(c_flow[mon_idx]) > nc.passive_branch_data.contingency_rates[mon_idx]):
+        return (
+            LinearAnalysis(
+                nc=nc,
+                distributed_slack=options.lin_options.distribute_slack,
+                correct_values=options.lin_options.correct_values,
+                converters_as_setpoint=True,
+                use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf,
+            ).PTDF,
+            None,
+        )
+    return default_ptdf, multi_contingency
+
+
 def linear_contingency_analysis(nc: NumericalCircuit,
                                 options: ContingencyAnalysisOptions,
                                 linear_analysis: LinearAnalysis,
@@ -154,6 +177,10 @@ def linear_contingency_analysis(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
+            con_available_power = nc.bus_data.srap_available_power
+            mc_for_report = multi_contingency
+            ptdf_for_report = linear_analysis.PTDF
+
             if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
@@ -165,16 +192,30 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                 nc.set_con_or_ra_status(event_list=contingencies)
                 try:
                     dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
+                    c_flow = dc_res.Sf.real
+                    c_sbus = dc_res.Sbus.real
+                    if options.use_srap:
+                        con_available_power = nc.get_srap_available_power()
+                        ptdf_for_report, mc_for_report = _compute_post_contingency_ptdf(
+                            nc=nc,
+                            options=options,
+                            c_flow=c_flow,
+                            mon_idx=mon_idx,
+                            default_ptdf=linear_analysis.PTDF,
+                            multi_contingency=multi_contingency,
+                        )
                 finally:
                     nc.set_con_or_ra_status(event_list=contingencies, revert=True)
-                c_flow = dc_res.Sf.real
-                c_sbus = dc_res.Sbus.real
             else:
                 if multi_contingency.has_injection_contingencies():
                     contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                     contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
                     injections = nc.set_con_or_ra_status(event_list=contingencies)
-                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                    try:
+                        if options.use_srap:
+                            con_available_power = nc.get_srap_available_power()
+                    finally:
+                        nc.set_con_or_ra_status(event_list=contingencies, revert=True)
                 else:
                     injections = None
 
@@ -209,9 +250,9 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                                    srap_deadband=options.srap_deadband,
                                    contingency_deadband=options.contingency_deadband,
                                    srap_revert_to_nominal_rating=options.srap_revert_to_nominal_rating,
-                                   multi_contingency=multi_contingency,
-                                   PTDF=linear_analysis.PTDF,
-                                   available_power=nc.bus_data.srap_available_power,
+                                   multi_contingency=mc_for_report,
+                                   PTDF=ptdf_for_report,
+                                   available_power=con_available_power,
                                    srap_used_power=results.srap_used_power,
                                    F=F,
                                    T=T,
@@ -328,6 +369,10 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
 
         if multi_contingency.enabled:
 
+            con_available_power = nc.bus_data.srap_available_power
+            mc_for_report = multi_contingency
+            ptdf_for_report = linear_analysis.PTDF
+
             if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                 contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
@@ -339,16 +384,30 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                 nc.set_con_or_ra_status(event_list=contingencies)
                 try:
                     dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
+                    c_flow = dc_res.Sf.real
+                    c_sbus = dc_res.Sbus.real
+                    if options.use_srap:
+                        con_available_power = nc.get_srap_available_power()
+                        ptdf_for_report, mc_for_report = _compute_post_contingency_ptdf(
+                            nc=nc,
+                            options=options,
+                            c_flow=c_flow,
+                            mon_idx=mon_idx,
+                            default_ptdf=linear_analysis.PTDF,
+                            multi_contingency=multi_contingency,
+                        )
                 finally:
                     nc.set_con_or_ra_status(event_list=contingencies, revert=True)
-                c_flow = dc_res.Sf.real
-                c_sbus = dc_res.Sbus.real
             else:
                 if multi_contingency.has_injection_contingencies():
                     contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
                     contingencies = linear_multiple_contingencies.contingency_group_dict[contingency_group.idtag]
                     injections = nc.set_con_or_ra_status(event_list=contingencies)
-                    nc.set_con_or_ra_status(event_list=contingencies, revert=True)
+                    try:
+                        if options.use_srap:
+                            con_available_power = nc.get_srap_available_power()
+                    finally:
+                        nc.set_con_or_ra_status(event_list=contingencies, revert=True)
                 else:
                     injections = None
 
@@ -383,9 +442,9 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                                    srap_deadband=options.srap_deadband,
                                    contingency_deadband=options.contingency_deadband,
                                    srap_revert_to_nominal_rating=options.srap_revert_to_nominal_rating,
-                                   multi_contingency=multi_contingency,
-                                   PTDF=linear_analysis.PTDF,
-                                   available_power=nc.bus_data.srap_available_power,
+                                   multi_contingency=mc_for_report,
+                                   PTDF=ptdf_for_report,
+                                   available_power=con_available_power,
                                    srap_used_power=results.srap_used_power,
                                    F=F,
                                    T=T,

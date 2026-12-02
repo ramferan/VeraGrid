@@ -160,19 +160,23 @@ class BusesForSrap:
                     available_power: Vec,
                     srap_used_power: Mat,
                     branch_idx: int,
-                    top_n: int = 1000) -> Tuple[bool, float]:
+                    top_n: int = 1000,
+                    record_usage: bool = True) -> Tuple[bool, float]:
 
         """
         Get the maximum amount of power (MW) to dispatch using SRAP
         :param c_flow: Contingency flow (MW)
-        :param rating: Branch rating (MVA)
+        :param rating: Branch rating (MW active limit)
         :param srap_pmax_mw: SRAP limit in MW
         :param available_power: Array of available power per bus
         :param srap_used_power: Matrix including power used in SRAP (nbranch,nbus)
         :param branch_idx: overloaded branch index
         :param top_n: maximum number of nodes affecting the overload
-        :return: min(srap_limit, sum(p_available))
+        :param record_usage: accumulate per-bus SRAP used power when solved
+        :return: (solved, relief_mw)
         """
+        if c_flow == 0.0:
+            return rating >= 0.0, 0.0
 
         p_available = available_power[self.bus_indices]
         srap_gen_used = self.bus_indices
@@ -181,6 +185,8 @@ class BusesForSrap:
 
             # positive flow, ov is positive
             overload = c_flow - rating
+            if overload <= 0.0:
+                return True, 0.0
 
             # slice the positive values
             positive_idx = get_valid_positives(self.sensitivities, p_available)
@@ -206,8 +212,9 @@ class BusesForSrap:
 
                 if solved:
                     max_srap_power = c_flow - rating
-                    p_used = vector_sum_used_power_srap(p_available3, sensitivities3, max_srap_power)
-                    srap_used_power[branch_idx, srap_gen_used3] += p_used
+                    if record_usage and srap_used_power is not None:
+                        p_used = vector_sum_used_power_srap(p_available3, sensitivities3, max_srap_power)
+                        srap_used_power[branch_idx, srap_gen_used3] += p_used
 
             else:
                 solved = False
@@ -216,6 +223,8 @@ class BusesForSrap:
 
             # negative flow, ov is negative
             overload = c_flow + rating
+            if overload >= 0.0:
+                return True, 0.0
 
             # slice the negative values
             negative_idx = get_valid_negatives(self.sensitivities, p_available)
@@ -242,8 +251,9 @@ class BusesForSrap:
 
                 if solved:
                     max_srap_power = c_flow + rating
-                    p_used = vector_sum_used_power_srap(p_available3, sensitivities3, max_srap_power)
-                    srap_used_power[branch_idx, srap_gen_used3] += p_used
+                    if record_usage and srap_used_power is not None:
+                        p_used = vector_sum_used_power_srap(p_available3, sensitivities3, max_srap_power)
+                        srap_used_power[branch_idx, srap_gen_used3] += p_used
 
             else:
                 solved = False

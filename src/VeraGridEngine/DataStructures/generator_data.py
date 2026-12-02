@@ -74,6 +74,7 @@ class GeneratorData:
         "original_idx",
         "name_to_idx",
         "is_at_dc_bus",
+        "srap_enabled",
     )
 
     def __init__(self, nelm: int, nbus: int):
@@ -159,6 +160,7 @@ class GeneratorData:
 
         self.name_to_idx: dict = dict()
         self.is_at_dc_bus: BoolVec = np.zeros(nelm, dtype=bool)  # purpose? why not for VSC?
+        self.srap_enabled: BoolVec = np.zeros(nelm, dtype=bool)
 
     def slice(self, elm_idx: IntVec, bus_idx: IntVec, bus_map: IntVec):
         """
@@ -251,6 +253,7 @@ class GeneratorData:
         data.original_idx = elm_idx
         data.name_to_idx = {str(name): i for i, name in enumerate(data.names)}
         data.is_at_dc_bus = self.is_at_dc_bus[elm_idx]
+        data.srap_enabled = self.srap_enabled[elm_idx]
 
         return data
 
@@ -352,6 +355,7 @@ class GeneratorData:
         data.original_idx = self.original_idx.copy()
         data.name_to_idx = self.name_to_idx.copy()
         data.is_at_dc_bus = self.is_at_dc_bus.copy()
+        data.srap_enabled = self.srap_enabled.copy()
 
         return data
 
