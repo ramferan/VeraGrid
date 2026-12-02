@@ -1550,7 +1550,7 @@ class PfGeneralizedFormulation(PfFormulationTemplate):
                     # the composition of x may have changed, so recompute
                     x = self.var2x()
 
-            if self.discrete_shunt_control.apply(Vm=self.Vm, adm=self.adm):
+            if self.options.control_shunts and self.discrete_shunt_control.apply(Vm=self.Vm, adm=self.adm):
                 any_change = True
 
             if self.qv_droop_control.apply(S0=self.S0, Vm=self.Vm):
@@ -2056,5 +2056,6 @@ class PfGeneralizedFormulation(PfFormulationTemplate):
             norm_f=self.error,
             converged=self.converged,
             iterations=iterations,
-            elapsed=elapsed
+            elapsed=elapsed,
+            shunt_y=self.discrete_shunt_control.get_shunt_y(self.nc.shunt_data.Y)
         )

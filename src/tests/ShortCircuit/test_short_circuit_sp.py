@@ -317,6 +317,7 @@ def test_sp_north():
                                   limit_i_vsc=False,
                                   control_taps_modules=False,  # keeps taps fixed → limited support behaves like basic
                                   control_taps_phase=False,
+                                  control_shunts=False,  # PowerFactory reference keeps shnt_CRYR3V_R2 at step 0
                                   use_stored_guess=True,
                                   # The DGS omits measured angles for the clock-shifted network.
                                   initialize_angles=True,

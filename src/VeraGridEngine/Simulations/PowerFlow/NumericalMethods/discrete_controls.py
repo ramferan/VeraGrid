@@ -272,6 +272,7 @@ def control_q_inside_method(Scalc: CxVec, S0: CxVec,
 def control_discrete_shunts(Vm: Vec,
                             shunt_discrete_ctrl_idx: IntVec,
                             shunt_discrete_bus_idx: IntVec,
+                            shunt_discrete_ctrl_bus_idx: IntVec,
                             shunt_discrete_vmax: Vec,
                             shunt_discrete_vmin: Vec,
                             shunt_step: IntVec,
@@ -284,7 +285,8 @@ def control_discrete_shunts(Vm: Vec,
     The sparse Ybus diagonal update is returned to the caller and applied outside numba.
     :param Vm: Voltage module array.
     :param shunt_discrete_ctrl_idx: Array of controlled shunt indices in the full shunt arrays.
-    :param shunt_discrete_bus_idx: Array of bus indices for the controlled shunts.
+    :param shunt_discrete_bus_idx: Array of shunt terminal bus indices.
+    :param shunt_discrete_ctrl_bus_idx: Array of monitored voltage bus indices.
     :param shunt_discrete_vmax: Array of upper voltage bounds for the controlled shunts.
     :param shunt_discrete_vmin: Array of lower voltage bounds for the controlled shunts.
     :param shunt_step: Array of current shunt steps in the full shunt arrays (changed inside).
@@ -301,37 +303,56 @@ def control_discrete_shunts(Vm: Vec,
 
     for ctrl_k, sh_i in enumerate(shunt_discrete_ctrl_idx):
         bus_i = shunt_discrete_bus_idx[ctrl_k]
+        ctrl_bus_i = shunt_discrete_ctrl_bus_idx[ctrl_k]
+        n_steps = shunt_n_steps[ctrl_k]
+        if n_steps <= 1 or bus_i < 0 or ctrl_bus_i < 0:
+            continue
+
         step_i = shunt_step[sh_i]
+        if step_i < 0:
+            step_i = 0
+        elif step_i >= n_steps:
+            step_i = n_steps - 1
 
-        if Vm[bus_i] > shunt_discrete_vmax[ctrl_k]:
-            # decrease B
+        vm_ctrl = Vm[ctrl_bus_i]
+        curr_b = shunt_b_steps[ctrl_k, step_i]
+        new_step = -1
+
+        if vm_ctrl > shunt_discrete_vmax[ctrl_k]:
+            # Overvoltage: move to an adjacent step with strictly lower susceptance B.
+            best_b = curr_b
             if step_i > 0:
-                prev_g = shunt_g_steps[ctrl_k, step_i] / sbase
-                prev_b = shunt_b_steps[ctrl_k, step_i] / sbase
-                step_i -= 1
-                shunt_step[sh_i] = step_i
-                g = prev_g - shunt_g_steps[ctrl_k, step_i] / sbase
-                b = prev_b - shunt_b_steps[ctrl_k, step_i] / sbase
-                changed_bus_idx[n_changed] = bus_i
-                changed_delta_y[n_changed] = np.complex128(complex(g, b) - complex(prev_g, prev_b))
-                n_changed += 1
+                cand_b = shunt_b_steps[ctrl_k, step_i - 1]
+                if cand_b < curr_b:
+                    new_step = step_i - 1
+                    best_b = cand_b
+            if step_i < n_steps - 1:
+                cand_b = shunt_b_steps[ctrl_k, step_i + 1]
+                if cand_b < curr_b and (new_step == -1 or cand_b > best_b):
+                    new_step = step_i + 1
 
-        elif Vm[bus_i] < shunt_discrete_vmin[ctrl_k]:
-            # increase B
-            if step_i < (shunt_n_steps[ctrl_k] - 1):
-                prev_g = shunt_g_steps[ctrl_k, step_i] / sbase
-                prev_b = shunt_b_steps[ctrl_k, step_i] / sbase
-                step_i += 1
-                shunt_step[sh_i] = step_i
-                g = prev_g + shunt_g_steps[ctrl_k, step_i] / sbase
-                b = prev_b + shunt_b_steps[ctrl_k, step_i] / sbase
-                changed_bus_idx[n_changed] = bus_i
-                changed_delta_y[n_changed] = np.complex128(complex(g, b) - complex(prev_g, prev_b))
-                n_changed += 1
+        elif vm_ctrl < shunt_discrete_vmin[ctrl_k]:
+            # Undervoltage: move to an adjacent step with strictly higher susceptance B.
+            best_b = curr_b
+            if step_i > 0:
+                cand_b = shunt_b_steps[ctrl_k, step_i - 1]
+                if cand_b > curr_b:
+                    new_step = step_i - 1
+                    best_b = cand_b
+            if step_i < n_steps - 1:
+                cand_b = shunt_b_steps[ctrl_k, step_i + 1]
+                if cand_b > curr_b and (new_step == -1 or cand_b < best_b):
+                    new_step = step_i + 1
 
-        else:
-            # within boundaries
-            pass
+        if new_step >= 0:
+            prev_g = shunt_g_steps[ctrl_k, step_i] / sbase
+            prev_b = shunt_b_steps[ctrl_k, step_i] / sbase
+            new_g = shunt_g_steps[ctrl_k, new_step] / sbase
+            new_b = shunt_b_steps[ctrl_k, new_step] / sbase
+            shunt_step[sh_i] = new_step
+            changed_bus_idx[n_changed] = bus_i
+            changed_delta_y[n_changed] = np.complex128(complex(new_g - prev_g, new_b - prev_b))
+            n_changed += 1
 
     return changed_bus_idx, changed_delta_y, n_changed
 
@@ -441,6 +462,7 @@ class DiscreteShuntControlState:
         "_shunt_discrete_ctrl_idx",
         "_shunt_step",
         "_shunt_discrete_bus_idx",
+        "_shunt_discrete_ctrl_bus_idx",
         "_shunt_discrete_vmax",
         "_shunt_discrete_vmin",
         "_shunt_g_steps",
@@ -465,14 +487,20 @@ class DiscreteShuntControlState:
         # Store the base power once because all shunt increments are normalized by it.
         self._sbase = nc.Sbase
 
-        # Select only the shunts that participate in discrete control.
+        # Select only active discrete-controlled shunts with a valid bus.
         self._shunt_discrete_ctrl_idx = np.where(
-            nc.shunt_data.control_mode_int == ShuntControlMode.Discrete.idx()
+            (nc.shunt_data.control_mode_int == ShuntControlMode.Discrete.idx())
+            & (nc.shunt_data.active == 1)
+            & (nc.shunt_data.bus_idx >= 0)
         )[0]
 
         # Copy the mutable step vector so the solver state remains local to the formulation.
         self._shunt_step = nc.shunt_data.step.copy()
         self._shunt_discrete_bus_idx = nc.shunt_data.bus_idx[self._shunt_discrete_ctrl_idx].copy()
+        self._shunt_discrete_ctrl_bus_idx = nc.shunt_data.controllable_bus_idx[self._shunt_discrete_ctrl_idx].copy()
+        invalid_ctrl = (self._shunt_discrete_ctrl_bus_idx < 0) | (self._shunt_discrete_ctrl_bus_idx >= nc.nbus)
+        if np.any(invalid_ctrl):
+            self._shunt_discrete_ctrl_bus_idx[invalid_ctrl] = self._shunt_discrete_bus_idx[invalid_ctrl]
         self._shunt_discrete_vmax = nc.shunt_data.vmax[self._shunt_discrete_ctrl_idx].copy()
         self._shunt_discrete_vmin = nc.shunt_data.vmin[self._shunt_discrete_ctrl_idx].copy()
 
@@ -507,6 +535,20 @@ class DiscreteShuntControlState:
         """
         return self._shunt_step
 
+    def get_shunt_y(self, base_shunt_y: CxVec) -> CxVec:
+        """
+        Return per-shunt admittances in MVA@1pu updated to the current discrete steps.
+
+        :param base_shunt_y: Compiled base shunt admittance vector.
+        :return: Shunt admittance vector reflecting the solved discrete steps.
+        """
+        shunt_y = base_shunt_y.copy()
+        for k, sh_i in enumerate(self._shunt_discrete_ctrl_idx):
+            step_i = int(self._shunt_step[sh_i])
+            if 0 <= step_i < self._shunt_n_steps[k]:
+                shunt_y[sh_i] = complex(self._shunt_g_steps[k, step_i], self._shunt_b_steps[k, step_i])
+        return shunt_y
+
     def apply(self,
               Vm: Vec,
               adm: Union[AdmittanceMatrices, AdmittanceMatricesFast],
@@ -532,6 +574,7 @@ class DiscreteShuntControlState:
             Vm=Vm,
             shunt_discrete_ctrl_idx=self._shunt_discrete_ctrl_idx,
             shunt_discrete_bus_idx=self._shunt_discrete_bus_idx,
+            shunt_discrete_ctrl_bus_idx=self._shunt_discrete_ctrl_bus_idx,
             shunt_discrete_vmax=self._shunt_discrete_vmax,
             shunt_discrete_vmin=self._shunt_discrete_vmin,
             shunt_step=self._shunt_step,

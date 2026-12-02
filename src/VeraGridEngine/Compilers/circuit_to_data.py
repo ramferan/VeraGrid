@@ -1056,9 +1056,10 @@ def get_shunt_data(
                 data.qmin[ii] = elm.Bmin
                 data.qmax[ii] = elm.Bmax
 
+            step_scale = 1000.0 if elm.use_kw else 1.0
             data.step[ii] = elm.step
-            data.g_steps.insert(i=ii, x=np.insert(np.cumsum(elm.g_steps), 0, 0))
-            data.b_steps.insert(i=ii, x=np.insert(np.cumsum(elm.b_steps), 0, 0))
+            data.g_steps.insert(i=ii, x=np.insert(np.cumsum(elm.g_steps), 0, 0.0) / step_scale)
+            data.b_steps.insert(i=ii, x=np.insert(np.cumsum(elm.b_steps), 0, 0.0) / step_scale)
 
             data.active[ii] = elm.get_active_at(t_idx)
             data.cost[ii] = elm.get_Cost_at(t_idx)
@@ -1070,6 +1071,11 @@ def get_shunt_data(
                 data.Y[ii] += elm.get_Y_at(t_idx)
 
             if elm.control_mode == ShuntControlMode.Discrete:
+                data.controllable_bus_idx[ii] = (
+                    bus_dict[elm.control_bus]
+                    if (elm.control_bus is not None and control_remote_voltage)
+                    else i
+                )
                 # Base injection at the current step, using the same 0-prepended
                 # cumulative ladder as data.b_steps/data.g_steps and the discrete
                 # controller (step 0 = neutral/off, step k = first k blocks on).
