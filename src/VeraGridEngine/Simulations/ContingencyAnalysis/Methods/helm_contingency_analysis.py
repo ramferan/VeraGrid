@@ -36,17 +36,26 @@ def helm_contingency_analysis(grid: MultiCircuit,
     :return: returns the results
     """
 
-    # set the numerical circuit
-    nc = compile_numerical_circuit_at(grid,
-                                      opf_results=opf_results,
-                                      t_idx=t)
-
     if options.pf_options is None:
         pf_opts = PowerFlowOptions(solver_type=SolverType.Linear,
                                    ignore_single_node_islands=True)
 
     else:
         pf_opts = options.pf_options
+
+    # set the numerical circuit
+    nc = compile_numerical_circuit_at(
+        grid,
+        opf_results=opf_results,
+        t_idx=t,
+        apply_temperature=pf_opts.apply_temperature_correction,
+        branch_tolerance_mode=pf_opts.branch_impedance_tolerance_mode,
+        use_stored_guess=pf_opts.use_stored_guess,
+        control_taps_modules=pf_opts.control_taps_modules,
+        control_taps_phase=pf_opts.control_taps_phase,
+        control_remote_voltage=pf_opts.control_remote_voltage,
+        consider_grounded_buses=len(grid.vsc_devices) > 0,
+    )
 
     # declare the results
     results = ContingencyAnalysisResults(ncon=len(grid.contingency_groups),

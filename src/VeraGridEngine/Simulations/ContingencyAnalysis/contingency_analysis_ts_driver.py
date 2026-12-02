@@ -19,6 +19,7 @@ from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.nonlinear_contingenc
     nonlinear_contingency_analysis)
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_driver import (ContingencyAnalysisOptions,
                                                                                         ContingencyAnalysisDriver)
+from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_ts_results import (
     ContingencyAnalysisTimeSeriesResults)
 from VeraGridEngine.enumerations import SimulationTypes
@@ -158,6 +159,7 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
         area_names, bus_area_indices, F, T, hvdc_F, hvdc_T = self.grid.get_branch_areas_info()
 
         std_dev_counter = WeldorfOnlineStdDevMat(nrow=results.nt, ncol=results.nbranch)
+        pf_opts = self.options.pf_options if self.options.pf_options is not None else PowerFlowOptions()
 
         for it, t in enumerate(self.time_indices):
 
@@ -170,9 +172,19 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
                 t_prob = 1.0 / len(self.time_indices)
 
             # set the numerical circuit
-            nc = compile_numerical_circuit_at(self.grid,
-                                              opf_results=self.opf_time_series_results,
-                                              t_idx=t)
+            nc = compile_numerical_circuit_at(
+                self.grid,
+                opf_results=self.opf_time_series_results,
+                t_idx=t,
+                apply_temperature=pf_opts.apply_temperature_correction,
+                branch_tolerance_mode=pf_opts.branch_impedance_tolerance_mode,
+                use_stored_guess=pf_opts.use_stored_guess,
+                control_taps_modules=pf_opts.control_taps_modules,
+                control_taps_phase=pf_opts.control_taps_phase,
+                control_remote_voltage=pf_opts.control_remote_voltage,
+                logger=self.logger,
+                consider_grounded_buses=len(self.grid.vsc_devices) > 0,
+            )
 
             res_t: ContingencyAnalysisResults = nonlinear_contingency_analysis(
                 nc=nc,

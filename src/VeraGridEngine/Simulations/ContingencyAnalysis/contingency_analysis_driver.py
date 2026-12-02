@@ -17,6 +17,7 @@ from VeraGridEngine.Simulations.driver_template import DriverTemplate
 from VeraGridEngine.Compilers.circuit_to_data import compile_numerical_circuit_at
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearMultiContingencies, LinearAnalysis
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_options import ContingencyAnalysisOptions
+from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
 from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.nonlinear_contingency_analysis import (
     nonlinear_contingency_analysis)
 from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.linear_contingency_analysis import (
@@ -129,11 +130,22 @@ class ContingencyAnalysisDriver(DriverTemplate):
 
             if self.options.contingency_method == ContingencyMethod.PowerFlow:
                 area_names, bus_area_indices, F, T, hvdc_F, hvdc_T = self.grid.get_branch_areas_info()
+                pf_opts = self.options.pf_options if self.options.pf_options is not None else PowerFlowOptions()
 
                 # set the numerical circuit
-                nc = compile_numerical_circuit_at(self.grid,
-                                                  opf_results=self.opf_results,
-                                                  t_idx=t_idx)
+                nc = compile_numerical_circuit_at(
+                    self.grid,
+                    opf_results=self.opf_results,
+                    t_idx=t_idx,
+                    apply_temperature=pf_opts.apply_temperature_correction,
+                    branch_tolerance_mode=pf_opts.branch_impedance_tolerance_mode,
+                    use_stored_guess=pf_opts.use_stored_guess,
+                    control_taps_modules=pf_opts.control_taps_modules,
+                    control_taps_phase=pf_opts.control_taps_phase,
+                    control_remote_voltage=pf_opts.control_remote_voltage,
+                    logger=self.logger,
+                    consider_grounded_buses=len(self.grid.vsc_devices) > 0,
+                )
 
                 self.results = nonlinear_contingency_analysis(
                     nc=nc,

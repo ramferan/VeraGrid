@@ -37,6 +37,19 @@ from VeraGridEngine.enumerations import (TapPhaseControl, TapModuleControl, Hvdc
 from VeraGridEngine.basic_structures import Vec, IntVec, CxVec, Logger
 
 
+def _has_discrete_taps(taps: Vec | None) -> bool:
+    """Return True when a tap array defines a non-degenerate discrete ladder."""
+    return taps is not None and len(taps) > 1 and float(np.max(taps) - np.min(taps)) > 1e-12
+
+
+def _snap_discrete_tap(taps: Vec, target: float, low: float, high: float) -> float:
+    """Snap target to the nearest discrete tap within [low, high]."""
+    in_range = taps[(taps >= low - 1e-12) & (taps <= high + 1e-12)]
+    candidates = in_range if len(in_range) > 0 else taps
+    _, snapped = find_closest_number(arr=candidates, target=float(target))
+    return float(np.clip(snapped, low, high))
+
+
 @njit()
 def adv_jacobian(nbus: int,
                  nbr: int,
@@ -773,6 +786,11 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         "Qt_vsc",
         "m",
         "tau",
+        "tap_module",
+        "tap_angle",
+        "tap_module_control_mode",
+        "tap_phase_control_mode",
+        "q_limited_buses",
         "adm",
         "discrete_shunt_control",
         "qv_droop_control",
@@ -822,6 +840,13 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         self.is_q_controlled = nc.bus_data.is_q_controlled.copy()
         self.is_vm_controlled = nc.bus_data.is_vm_controlled.copy()
         self.is_va_controlled = nc.bus_data.is_va_controlled.copy()
+        self.q_limited_buses = np.zeros(nc.nbus, dtype=bool)
+
+        # Local working copies of controllable branch state so solves never mutate self.nc
+        self.tap_module = nc.active_branch_data.tap_module.copy()
+        self.tap_angle = nc.active_branch_data.tap_angle.copy()
+        self.tap_module_control_mode = nc.active_branch_data.tap_module_control_mode.copy()
+        self.tap_phase_control_mode = nc.active_branch_data.tap_phase_control_mode.copy()
 
         # Fill controllable Branch Indices
         self.u_cbr_m = np.zeros(0, dtype=int)
@@ -881,8 +906,8 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         self.Qf_hvdc = np.zeros(nc.hvdc_data.nelm)
         self.Pt_hvdc = np.zeros(nc.hvdc_data.nelm)
         self.Qt_hvdc = np.zeros(nc.hvdc_data.nelm)
-        self.m = self.nc.active_branch_data.tap_module[self.u_cbr_m]
-        self.tau = self.nc.active_branch_data.tap_angle[self.u_cbr_tau]
+        self.m = self.tap_module[self.u_cbr_m].copy()
+        self.tau = self.tap_angle[self.u_cbr_tau].copy()
 
         # set the VSC AC-side set-points
         self.Pt_vsc[self.k_vsc_pt] = self.vsc_pt_set / self.nc.Sbase
@@ -968,9 +993,9 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         The clock is a fixed displacement; limits and solved tap angles retain
         the independent changer reference used by devices and profiles.
         """
-        modules = self.nc.active_branch_data.tap_module.copy()
+        modules = self.tap_module.copy()
         modules[self.u_cbr_m] = self.m if m is None else m
-        angles = (self.nc.active_branch_data.tap_angle
+        angles = (self.tap_angle
                   + np.pi / 6.0 * self.nc.passive_branch_data.vector_group_number)
         angles[self.u_cbr_tau] = ((self.tau if tau is None else tau)
                                  + np.pi / 6.0 * self.nc.passive_branch_data.vector_group_number[self.u_cbr_tau])
@@ -1176,8 +1201,16 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         # CONTROLLABLE BRANCH LOOP
         for k in range(self.nc.passive_branch_data.nelm):
 
-            ctrl_m = self.nc.active_branch_data.tap_module_control_mode[k]
-            ctrl_tau = self.nc.active_branch_data.tap_phase_control_mode[k]
+            ctrl_m = (
+                self.tap_module_control_mode[k]
+                if self.options.control_taps_modules
+                else TapModuleControl.fixed.idx()
+            )
+            ctrl_tau = (
+                self.tap_phase_control_mode[k]
+                if self.options.control_taps_phase
+                else TapPhaseControl.fixed.idx()
+            )
 
             # analyze tap-module controls
             if ctrl_m == TapModuleControl.Vm.idx():
@@ -2762,6 +2795,8 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
             m_fixed_idx = list()
             tau_fixed_idx = list()
             Sbus_curr = self._compute_sbus(self.V, self.Vm)
+            fixed_m_branches: List[int] = list()
+            fixed_tau_branches: List[int] = list()
 
             # generator reactive power limits
             # condition to enter:
@@ -2773,7 +2808,8 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                 # check and adjust the reactive power
                 # only update once, from voltage regulated to PQ injection
                 i_k_vm = np.setdiff1d(np.arange(self.nc.nbus), self.i_u_vm)
-                pv = np.intersect1d(i_k_vm, self.i_k_p)
+                i_u_q = np.setdiff1d(np.arange(self.nc.nbus), self.i_k_q)
+                pv = np.intersect1d(np.intersect1d(i_k_vm, self.i_k_p), i_u_q)
                 changed, i_u_vm, i_k_q = control_q_for_generalized_method(
                     self.Scalc,
                     self.S0,
@@ -2788,6 +2824,7 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
 
                 if len(changed) > 0:
                     any_change = True
+                    self.q_limited_buses[changed] = True
 
                     # update the bus type lists
                     self._update_Qlim_indices(i_u_vm=i_u_vm, i_k_q=i_k_q)
@@ -2827,19 +2864,13 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
 
                 for i, k in enumerate(self.u_cbr_m):
 
-                    # m_taps = self.nc.passive_branch_data.m_taps[i]
-                    m_taps = self.nc.passive_branch_data.m_taps[k]
-
-                    if self.options.orthogonalize_controls and m_taps is not None:
-                        _, self.m[i] = find_closest_number(arr=m_taps, target=float(self.m[i]))
-
                     if self.m[i] < self.nc.active_branch_data.tap_module_min[k]:
                         self.m[i] = self.nc.active_branch_data.tap_module_min[k]
                         m_fixed_idx.append(i)
+                        fixed_m_branches.append(k)
 
-                        # self.tap_module_control_mode[k] = TapModuleControl.fixed
-                        self.nc.active_branch_data.tap_module_control_mode[k] = TapModuleControl.fixed.idx()
-                        self.nc.active_branch_data.tap_module[k] = self.m[i]
+                        self.tap_module_control_mode[k] = TapModuleControl.fixed.idx()
+                        self.tap_module[k] = self.m[i]
 
                         branch_ctrl_change = True
                         self.logger.add_info("Min tap module reached",
@@ -2849,10 +2880,10 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                     elif self.m[i] > self.nc.active_branch_data.tap_module_max[k]:
                         self.m[i] = self.nc.active_branch_data.tap_module_max[k]
                         m_fixed_idx.append(i)
+                        fixed_m_branches.append(k)
 
-                        # self.tap_module_control_mode[k] = TapModuleControl.fixed
-                        self.nc.active_branch_data.tap_module_control_mode[k] = TapModuleControl.fixed.idx()
-                        self.nc.active_branch_data.tap_module[k] = self.m[i]
+                        self.tap_module_control_mode[k] = TapModuleControl.fixed.idx()
+                        self.tap_module[k] = self.m[i]
 
                         branch_ctrl_change = True
                         self.logger.add_info("Max tap module reached",
@@ -2864,17 +2895,13 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
 
                 for i, k in enumerate(self.u_cbr_tau):
 
-                    tau_taps = self.nc.passive_branch_data.tau_taps[k]
-
-                    if self.options.orthogonalize_controls and tau_taps is not None:
-                        _, self.tau[i] = find_closest_number(arr=tau_taps, target=self.tau[i])
-
                     if self.tau[i] < self.nc.active_branch_data.tap_angle_min[k]:
                         self.tau[i] = self.nc.active_branch_data.tap_angle_min[k]
                         tau_fixed_idx.append(i)
+                        fixed_tau_branches.append(k)
 
-                        self.nc.active_branch_data.tap_phase_control_mode[k] = TapPhaseControl.fixed.idx()
-                        self.nc.active_branch_data.tap_angle[k] = self.tau[i]
+                        self.tap_phase_control_mode[k] = TapPhaseControl.fixed.idx()
+                        self.tap_angle[k] = self.tau[i]
 
                         branch_ctrl_change = True
                         self.logger.add_info("Min tap phase reached",
@@ -2884,9 +2911,10 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                     elif self.tau[i] > self.nc.active_branch_data.tap_angle_max[k]:
                         self.tau[i] = self.nc.active_branch_data.tap_angle_max[k]
                         tau_fixed_idx.append(i)
+                        fixed_tau_branches.append(k)
 
-                        self.nc.active_branch_data.tap_phase_control_mode[k] = TapPhaseControl.fixed.idx()
-                        self.nc.active_branch_data.tap_angle[k] = self.tau[i]
+                        self.tap_phase_control_mode[k] = TapPhaseControl.fixed.idx()
+                        self.tap_angle[k] = self.tau[i]
 
                         branch_ctrl_change = True
                         self.logger.add_info("Max tap phase reached",
@@ -3079,6 +3107,52 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                                              device=self.nc.vsc_data.names[i],
                                              value=ac_voltage)
 
+            # Stage 2: once continuous controls have converged cleanly, snap discrete tap changers and fix them
+            if (self.options.orthogonalize_controls
+                    and not any_change
+                    and not branch_ctrl_change
+                    and self._error < self.options.tolerance):
+
+                if self.options.control_taps_modules:
+                    for i, k in enumerate(self.u_cbr_m):
+                        m_taps = self.nc.passive_branch_data.m_taps[k]
+                        if _has_discrete_taps(m_taps):
+                            snapped_m = _snap_discrete_tap(
+                                taps=m_taps,
+                                target=float(self.m[i]),
+                                low=float(self.nc.active_branch_data.tap_module_min[k]),
+                                high=float(self.nc.active_branch_data.tap_module_max[k]),
+                            )
+                            self.m[i] = snapped_m
+                            m_fixed_idx.append(i)
+                            fixed_m_branches.append(k)
+                            self.tap_module_control_mode[k] = TapModuleControl.fixed.idx()
+                            self.tap_module[k] = snapped_m
+                            branch_ctrl_change = True
+                            self.logger.add_info("Tap module snapped to discrete position",
+                                                 device=self.nc.passive_branch_data.names[k],
+                                                 value=snapped_m)
+
+                if self.options.control_taps_phase:
+                    for i, k in enumerate(self.u_cbr_tau):
+                        tau_taps = self.nc.passive_branch_data.tau_taps[k]
+                        if _has_discrete_taps(tau_taps):
+                            snapped_tau = _snap_discrete_tap(
+                                taps=tau_taps,
+                                target=float(self.tau[i]),
+                                low=float(self.nc.active_branch_data.tap_angle_min[k]),
+                                high=float(self.nc.active_branch_data.tap_angle_max[k]),
+                            )
+                            self.tau[i] = snapped_tau
+                            tau_fixed_idx.append(i)
+                            fixed_tau_branches.append(k)
+                            self.tap_phase_control_mode[k] = TapPhaseControl.fixed.idx()
+                            self.tap_angle[k] = snapped_tau
+                            branch_ctrl_change = True
+                            self.logger.add_info("Tap phase snapped to discrete position",
+                                                 device=self.nc.passive_branch_data.names[k],
+                                                 value=snapped_tau)
+
             if branch_ctrl_change:
 
                 if len(m_fixed_idx) > 0:
@@ -3096,7 +3170,23 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                 self._n_tap_qf_controls = len(self.k_cbr_qf)
                 self._set_vsc_control_indices()
                 self._set_floating_dc_pair_reference()
+
+                # Preserve buses already switched from PV to PQ by reactive limits
+                if np.any(self.q_limited_buses):
+                    self.is_vm_controlled[self.q_limited_buses] = False
+                    self.is_q_controlled[self.q_limited_buses] = True
+
                 self._set_bus_control_indices()
+
+                # Apply newly fixed taps to self.adm before those branches leave self.u_cbr_m_tau
+                fixed_tap_branches = np.unique(np.array(fixed_m_branches + fixed_tau_branches, dtype=int))
+                if len(fixed_tap_branches) > 0:
+                    m2_fixed, tau2_fixed = self._get_branch_taps()
+                    self.adm.modify_taps_fast(
+                        idx=fixed_tap_branches,
+                        tap_module=m2_fixed[fixed_tap_branches],
+                        tap_angle=tau2_fixed[fixed_tap_branches],
+                    )
 
                 # re-apply the VSC setpoints after the control indices have been rebuilt
                 if n_disconnected_vscs > 0:
@@ -3554,8 +3644,8 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
             Pfn_vsc=Pfn_vsc,
             St_vsc=St_vsc)
 
-        m2 = self.nc.active_branch_data.tap_module.copy()
-        tau2 = self.nc.active_branch_data.tap_angle.copy()
+        m2 = self.tap_module.copy()
+        tau2 = self.tap_angle.copy()
         m2[self.u_cbr_m] = self.m
         tau2[self.u_cbr_tau] = self.tau
 
