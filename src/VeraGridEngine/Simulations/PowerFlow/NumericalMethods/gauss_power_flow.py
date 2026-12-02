@@ -55,6 +55,7 @@ def gausspf(nc: NumericalCircuit,
     # initialize
     iter_ = 0
     V = V0.copy()
+    S0 = S0.copy()
     Vm = np.abs(V)
 
     Ydiag = Ybus.diagonal()
@@ -139,18 +140,36 @@ def gausspf(nc: NumericalCircuit,
             # check and adjust the reactive power
             # this function passes pv buses to pq when the limits are violated,
             # but not pq to pv because that is unstable
-            changed, pv, pq, pqv, p = control_q_inside_method(Scalc, S0, pv, pq, pqv, p, Qmin, Qmax)
+            changed, pv, pq, pqv, p = control_q_inside_method(
+                Scalc,
+                S0,
+                pv,
+                pq,
+                pqv,
+                p,
+                Qmin,
+                Qmax,
+                q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
+                q_non_s0=(Sbus - S0).imag,
+            )
 
             if len(changed) > 0:
                 # adjust internal variables to the new pq|pv values
+                pvpq = np.r_[pv, pq]
+                npv = len(pv)
+                Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)
                 F = cf.compute_fx(Scalc, Sbus, pvpq, pq)
                 normF = cf.compute_fx_error(F)
                 converged = normF < tol
 
         if distribute_slack and normF < 1e-2:
-            ok, delta = compute_slack_distribution(Scalc=Scalc,
-                                                   vd=vd,
-                                                   bus_installed_power=bus_installed_power)
+            ok, delta = compute_slack_distribution(
+                Scalc=Scalc,
+                vd=vd,
+                bus_installed_power=bus_installed_power,
+                Sbus=Sbus,
+                tol=tol,
+            )
             if ok:
                 S0 += delta
                 Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)

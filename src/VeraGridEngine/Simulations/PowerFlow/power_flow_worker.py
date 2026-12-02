@@ -533,9 +533,11 @@ def __solve_island_limited_support(island: NumericalCircuit,
                                           pv=indices.pv)
 
                 if options.distributed_slack:
-                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc,
+                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc / island.Sbase,
                                                            vd=indices.vd,
-                                                           bus_installed_power=island.bus_data.installed_power)
+                                                           bus_installed_power=island.bus_data.installed_power,
+                                                           Sbus=Sbase_plus_hvdc,
+                                                           tol=options.tolerance)
                     if ok:
                         solution = pflw.linear_pf(nc=island,
                                                   Ybus=adm.Ybus,
@@ -572,9 +574,11 @@ def __solve_island_limited_support(island: NumericalCircuit,
                                       vd=indices.vd,
                                       logger=logger)
                 if options.distributed_slack:
-                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc,
+                    ok, delta = compute_slack_distribution(Scalc=solution.Scalc / island.Sbase,
                                                            vd=indices.vd,
-                                                           bus_installed_power=island.bus_data.installed_power)
+                                                           bus_installed_power=island.bus_data.installed_power,
+                                                           Sbus=Sbase_plus_hvdc,
+                                                           tol=options.tolerance)
                     if ok:
                         solution = pflw.lacpf(nc=island,
                                               Ybus=adm.Ybus,
@@ -974,6 +978,19 @@ def __multi_island_pf_nc_limited_support(nc: NumericalCircuit,
     return results
 
 
+def _compute_fixed_non_generator_bus(nc: NumericalCircuit, V: CxVec, vm_abs: Vec) -> CxVec:
+    """Compute fixed load and shunt injections per bus in MVA/MW matching compute_zip_power."""
+    is_dc: np.ndarray = nc.bus_data.is_dc.astype(bool)
+    v_i = np.where(is_dc, V, vm_abs)
+    fixed_load_bus: CxVec = (
+        nc.load_data.get_injections_per_bus()
+        + v_i * np.conj(nc.load_data.get_current_injections_per_bus())
+        + (vm_abs ** 2) * np.conj(nc.load_data.get_admittance_injections_per_bus())
+    )
+    fixed_shunt_bus: CxVec = (vm_abs ** 2) * np.conj(nc.shunt_data.get_injections_per_bus())
+    return fixed_load_bus + fixed_shunt_bus
+
+
 def multi_island_pf_nc(nc: NumericalCircuit,
                        options: PowerFlowOptions,
                        logger: Logger | None = None,
@@ -1066,17 +1083,9 @@ def multi_island_pf_nc(nc: NumericalCircuit,
         slack_bus_mask: np.ndarray = (
                 results.bus_types == BusMode.Slack_tpe.value
         )
-        fixed_load_bus: CxVec = (
-                nc.load_data.get_injections_per_bus()
-                + results.voltage * np.conj(
-            nc.load_data.get_current_injections_per_bus()
-            + nc.load_data.get_admittance_injections_per_bus() * results.voltage
+        fixed_non_generator_bus: CxVec = _compute_fixed_non_generator_bus(
+            nc=nc, V=results.voltage, vm_abs=vm_abs
         )
-        )
-        fixed_shunt_bus: CxVec = results.voltage * np.conj(
-            nc.shunt_data.get_injections_per_bus() * results.voltage
-        )
-        fixed_non_generator_bus: CxVec = fixed_load_bus + fixed_shunt_bus
         fixed_non_generator_bus += 1j * droop_q
         qfixed_bus: Vec = (
                 nc.bus_data.q_fixed
@@ -1141,13 +1150,13 @@ def multi_island_pf_nc(nc: NumericalCircuit,
 
         if options.distributed_slack:
             results.gen_p, results.battery_p = split_bus_quantity(
-                Qbus=results.Sbus.real,
+                Qbus=results.Sbus.real - fixed_non_generator_bus.real,
                 gen_bus_idx=nc.generator_data.bus_idx,
                 Qmin_gen=nc.generator_data.pmin,
                 Qmax_gen=nc.generator_data.pmax,
                 gen_status=nc.generator_data.active,
                 control_mode_int_gen=nc.generator_data.control_mode_int,
-                Q0_gen=nc.generator_data.q,
+                Q0_gen=nc.generator_data.p,
                 Vset_gen=nc.generator_data.v,
                 k_droop_gen=nc.generator_data.k_droop,
                 dead_band_gen=nc.generator_data.dead_band,
@@ -1208,17 +1217,9 @@ def multi_island_pf_nc(nc: NumericalCircuit,
         slack_bus_mask: np.ndarray = (
                 results.bus_types == BusMode.Slack_tpe.value
         )
-        fixed_load_bus: CxVec = (
-                nc.load_data.get_injections_per_bus()
-                + results.voltage * np.conj(
-            nc.load_data.get_current_injections_per_bus()
-            + nc.load_data.get_admittance_injections_per_bus() * results.voltage
+        fixed_non_generator_bus: CxVec = _compute_fixed_non_generator_bus(
+            nc=nc, V=results.voltage, vm_abs=vm_abs
         )
-        )
-        fixed_shunt_bus: CxVec = results.voltage * np.conj(
-            nc.shunt_data.get_injections_per_bus() * results.voltage
-        )
-        fixed_non_generator_bus: CxVec = fixed_load_bus + fixed_shunt_bus
         qfixed_bus: Vec = (
                 nc.bus_data.q_fixed
                 - (nc.bus_data.ii_fixed + nc.bus_data.b_fixed * vm_abs) * vm_abs
@@ -1272,13 +1273,13 @@ def multi_island_pf_nc(nc: NumericalCircuit,
 
         if options.distributed_slack:
             results.gen_p, results.battery_p = split_bus_quantity(
-                Qbus=results.Sbus.real,
+                Qbus=results.Sbus.real - fixed_non_generator_bus.real,
                 gen_bus_idx=nc.generator_data.bus_idx,
                 Qmin_gen=nc.generator_data.pmin,
                 Qmax_gen=nc.generator_data.pmax,
                 gen_status=nc.generator_data.active,
                 control_mode_int_gen=nc.generator_data.control_mode_int,
-                Q0_gen=nc.generator_data.q,
+                Q0_gen=nc.generator_data.p,
                 Vset_gen=nc.generator_data.v,
                 k_droop_gen=nc.generator_data.k_droop,
                 dead_band_gen=nc.generator_data.dead_band,

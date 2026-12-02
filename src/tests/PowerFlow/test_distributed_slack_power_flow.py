@@ -141,22 +141,28 @@ def test_distributed_slack_ieee14_multiple_generators_per_bus() -> None:
             atol=1e-6,
         )
 
-    # The duplicated PV-bus generators start from the same scheduled set point.
-    # With fixed slack they stay there, while distributed slack must increase
-    # both units because the mismatch is shared beyond the reference bus.
+    # The duplicated units create a ~296 MW active-power surplus relative to load.
+    # With fixed slack, PV units stay at their scheduled dispatch and the slack bus
+    # absorbs the entire surplus. With distributed slack, slack units remain positive
+    # (not drained to 0 MW) and PV generators + batteries share the surplus downward.
+    slack_original_index: int = 0
+    slack_duplicate_index: int = duplicate_indices[0]
     pv_original_index: int = 1
     pv_duplicate_index: int = duplicate_indices[1]
     scheduled_pv_dispatch: float = grid.generators[pv_original_index].P
 
+    assert distributed_driver.results.gen_p[slack_original_index] > 50.0
+    assert distributed_driver.results.gen_p[slack_duplicate_index] > 50.0
+
     assert np.isclose(fixed_driver.results.gen_p[pv_original_index], scheduled_pv_dispatch, atol=1e-9)
     assert np.isclose(fixed_driver.results.gen_p[pv_duplicate_index], scheduled_pv_dispatch, atol=1e-9)
 
-    assert distributed_driver.results.gen_p[pv_original_index] > fixed_driver.results.gen_p[pv_original_index]
-    assert distributed_driver.results.gen_p[pv_duplicate_index] > fixed_driver.results.gen_p[pv_duplicate_index]
+    assert distributed_driver.results.gen_p[pv_original_index] < fixed_driver.results.gen_p[pv_original_index]
+    assert distributed_driver.results.gen_p[pv_duplicate_index] < fixed_driver.results.gen_p[pv_duplicate_index]
 
     # The added batteries sit on the same PV bus with identical settings, so
     # fixed slack keeps their scheduled power while distributed slack must move
-    # both equally.
+    # both equally and maintain exact per-bus active-power balance.
     first_battery_index: int = duplicate_battery_indices[0]
     second_battery_index: int = duplicate_battery_indices[1]
     scheduled_battery_dispatch: float = grid.batteries[first_battery_index].P
@@ -169,5 +175,20 @@ def test_distributed_slack_ieee14_multiple_generators_per_bus() -> None:
         distributed_driver.results.battery_p[second_battery_index],
         atol=1e-6,
     )
-    assert distributed_driver.results.battery_p[first_battery_index] > fixed_driver.results.battery_p[first_battery_index]
-    assert distributed_driver.results.battery_p[second_battery_index] > fixed_driver.results.battery_p[second_battery_index]
+    assert distributed_driver.results.battery_p[first_battery_index] < fixed_driver.results.battery_p[first_battery_index]
+    assert distributed_driver.results.battery_p[second_battery_index] < fixed_driver.results.battery_p[second_battery_index]
+
+    nc = gce.compile_numerical_circuit_at(grid)
+    pv_bus_idx = nc.generator_data.bus_idx[pv_original_index]
+    fixed_bus_p = nc.load_data.get_injections_per_bus().real
+    pv_bus_gen_batt_p = (
+        distributed_driver.results.gen_p[pv_original_index]
+        + distributed_driver.results.gen_p[pv_duplicate_index]
+        + distributed_driver.results.battery_p[first_battery_index]
+        + distributed_driver.results.battery_p[second_battery_index]
+    )
+    assert np.isclose(
+        pv_bus_gen_batt_p,
+        distributed_driver.results.Sbus.real[pv_bus_idx] - fixed_bus_p[pv_bus_idx],
+        atol=1e-6,
+    )

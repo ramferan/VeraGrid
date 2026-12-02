@@ -1405,7 +1405,8 @@ def helm_dpr(nc: NumericalCircuit,
                     pqv=active_pqv,
                     p=active_p,
                     Qmin=Qmin,
-                    Qmax=Qmax
+                    Qmax=Qmax,
+                    q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
                 )
                 if len(changed) > 0:
                     controls_pending = True
@@ -1440,7 +1441,9 @@ def helm_dpr(nc: NumericalCircuit,
                 ok, delta = compute_slack_distribution(
                     Scalc=Scalc_pu,
                     vd=vd,
-                    bus_installed_power=bus_installed_power
+                    bus_installed_power=bus_installed_power,
+                    Sbus=active_S0,
+                    tol=tolerance,
                 )
                 if ok:
                     active_S0 += delta

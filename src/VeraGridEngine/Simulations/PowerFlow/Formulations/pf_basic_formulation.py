@@ -8,7 +8,7 @@ from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Topology.admittance_matrices import AdmittanceMatrices
 from VeraGridEngine.Simulations.PowerFlow.power_flow_results import NumericPowerFlowResults
 from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
-from VeraGridEngine.Simulations.Derivatives.ac_jacobian import create_J_vc_csc
+from VeraGridEngine.Simulations.Derivatives.ac_jacobian import create_J_vc_zip_csc
 from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.common_functions import (compute_fx_error,
                                                                                     power_flow_post_process_nonlinear)
 from VeraGridEngine.Simulations.PowerFlow.NumericalMethods.discrete_controls import (control_q_inside_method,
@@ -75,7 +75,7 @@ class PfBasicFormulation(PfFormulationTemplate):
         if options.verbose > 1:
             print(f"Ybus: \n {self.adm.Ybus.toarray()}")
 
-        self.S0: CxVec = S0
+        self.S0: CxVec = S0.copy()
         self.I0: CxVec = I0
         self.Y0: CxVec = Y0
 
@@ -218,11 +218,18 @@ class PfBasicFormulation(PfFormulationTemplate):
                 # check and adjust the reactive power
                 # this function passes pv buses to pq when the limits are violated,
                 # but not pq to pv because that is unstable
-                changed, pv, pq, pqv, p = control_q_inside_method(self.Scalc, self.S0,
-                                                                  self.pv, self.pq,
-                                                                  self.pqv, self.p,
-                                                                  self.Qmin,
-                                                                  self.Qmax)
+                changed, pv, pq, pqv, p = control_q_inside_method(
+                    self.Scalc,
+                    self.S0,
+                    self.pv,
+                    self.pq,
+                    self.pqv,
+                    self.p,
+                    self.Qmin,
+                    self.Qmax,
+                    q_fixed_s0=self.nc.bus_data.q_fixed / self.nc.Sbase,
+                    q_non_s0=(Sbus - self.S0).imag,
+                )
 
                 if len(changed) > 0:
                     any_change = True
@@ -246,7 +253,9 @@ class PfBasicFormulation(PfFormulationTemplate):
                 ok, delta = compute_slack_distribution(
                     Scalc=self.Scalc,
                     vd=self.vd,
-                    bus_installed_power=self.nc.bus_data.installed_power
+                    bus_installed_power=self.nc.bus_data.installed_power,
+                    Sbus=Sbus,
+                    tol=self.options.tolerance,
                 )
                 if ok:
                     any_change = True
@@ -292,8 +301,9 @@ class PfBasicFormulation(PfFormulationTemplate):
             print(self.adm.Ybus.toarray())
 
         # Create J in CSC order
-        J = create_J_vc_csc(nbus, self.adm.Ybus.data, self.adm.Ybus.indptr, self.adm.Ybus.indices,
-                            self.V, self.idx_dVa, self.idx_dVm, self.idx_dP, self.idx_dQ)
+        J = create_J_vc_zip_csc(nbus, self.adm.Ybus.data, self.adm.Ybus.indptr, self.adm.Ybus.indices,
+                                self.V, self.I0, self.Y0,
+                                self.idx_dVa, self.idx_dVm, self.idx_dP, self.idx_dQ)
 
         return J
 

@@ -92,7 +92,8 @@ def IwamotoNR(nc: NumericalCircuit,
 
     # initialize
     iter_ = 0
-    V = V0
+    V = V0.copy()
+    S0 = S0.copy()
     Va = np.angle(V)
     Vm = np.abs(V)
     dVa = np.zeros_like(Va)
@@ -118,6 +119,29 @@ def IwamotoNR(nc: NumericalCircuit,
 
         # check tolerance
         converged = norm_f < tol
+
+        if converged and control_q and (len(pv) + len(p)) > 0:
+            changed, pv, pq, pqv, p = control_q_inside_method(
+                Scalc,
+                S0,
+                pv,
+                pq,
+                pqv,
+                p,
+                Qmin,
+                Qmax,
+                q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
+                q_non_s0=(Sbus - S0).imag,
+            )
+            if len(changed) > 0:
+                blck1_idx = np.r_[pv, pq, p, pqv]
+                blck2_idx = np.r_[pq, p]
+                blck3_idx = np.r_[pq, pqv]
+                n_block1 = len(blck1_idx)
+                Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)
+                f = cf.compute_fx(Scalc, Sbus, blck1_idx, blck3_idx)
+                norm_f = cf.compute_fx_error(f)
+                converged = norm_f < tol
 
         # do Newton iterations
         while not converged and iter_ < max_it:
@@ -231,7 +255,18 @@ def IwamotoNR(nc: NumericalCircuit,
                 # check and adjust the reactive power
                 # this function passes pv buses to pq when the limits are violated,
                 # but not pq to pv because that is unstable
-                changed, pv, pq, pqv, p = control_q_inside_method(Scalc, S0, pv, pq, pqv, p, Qmin, Qmax)
+                changed, pv, pq, pqv, p = control_q_inside_method(
+                    Scalc,
+                    S0,
+                    pv,
+                    pq,
+                    pqv,
+                    p,
+                    Qmin,
+                    Qmax,
+                    q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
+                    q_non_s0=(Sbus - S0).imag,
+                )
 
                 if len(changed) > 0:
                     # adjust internal variables to the new pq|pv values
@@ -241,6 +276,7 @@ def IwamotoNR(nc: NumericalCircuit,
                     n_block1 = len(blck1_idx)
 
                     # recompute the error based on the new Sbus
+                    Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)
                     f = cf.compute_fx(Scalc, Sbus, blck1_idx, blck3_idx)
                     norm_f = cf.compute_fx_error(f)
 

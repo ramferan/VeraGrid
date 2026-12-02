@@ -70,6 +70,7 @@ def FDPF(nc: NumericalCircuit,
 
     # set voltage vector for the iterations
     voltage = Vbus.copy()
+    S0 = S0.copy()
     Va = np.angle(voltage)
     Vm = np.abs(voltage)
 
@@ -155,6 +156,48 @@ def FDPF(nc: NumericalCircuit,
         normQ = norm(dQ, np.inf)
         converged = normP < tol and normQ < tol
 
+        if converged:
+            any_ctrl_change = False
+            if control_q and (len(pv) + len(p)) > 0:
+                changed, pv, pq, pqv, p = control_q_inside_method(
+                    Scalc,
+                    S0,
+                    pv,
+                    pq,
+                    pqv,
+                    p,
+                    Qmin,
+                    Qmax,
+                    q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
+                    q_non_s0=(Sbus - S0).imag,
+                )
+                if len(changed) > 0:
+                    any_ctrl_change = True
+                    blck1_idx = np.r_[pv, pq, p, pqv]
+                    blck2_idx = np.r_[pq, p]
+                    blck3_idx = np.r_[pq, pqv]
+                    B1_factorization = splu(B1[np.ix_(blck1_idx, blck1_idx)])
+                    B2_factorization = splu(B2[np.ix_(blck3_idx, blck2_idx)])
+            if distribute_slack:
+                ok, delta = compute_slack_distribution(
+                    Scalc=Scalc,
+                    vd=vd_,
+                    bus_installed_power=bus_installed_power,
+                    Sbus=Sbus,
+                    tol=tol,
+                )
+                if ok:
+                    S0 += delta
+                    any_ctrl_change = True
+            if any_ctrl_change:
+                Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)
+                mis = (Scalc - Sbus) / Vm
+                dP = mis[blck1_idx].real
+                dQ = mis[blck3_idx].imag
+                normP = norm(dP, np.inf)
+                normQ = norm(dQ, np.inf)
+                converged = normP < tol and normQ < tol
+
         # iterate
         iter_ = 0
         while not converged and iter_ < max_it:
@@ -206,14 +249,27 @@ def FDPF(nc: NumericalCircuit,
             # it is only worth checking Q limits with a low error
             # since with higher errors, the Q values may be far from realistic
             # finally, the Q control only makes sense if there are pv nodes
+            any_ctrl_change = False
             if control_q and normQ < 1e-2 and (len(pv) + len(p)) > 0:
 
                 # check and adjust the reactive power
                 # this function passes pv buses to pq when the limits are violated,
                 # but not pq to pv because that is unstable
-                changed, pv, pq, pqv, p = control_q_inside_method(Scalc, S0, pv, pq, pqv, p, Qmin, Qmax)
+                changed, pv, pq, pqv, p = control_q_inside_method(
+                    Scalc,
+                    S0,
+                    pv,
+                    pq,
+                    pqv,
+                    p,
+                    Qmin,
+                    Qmax,
+                    q_fixed_s0=nc.bus_data.q_fixed / nc.Sbase,
+                    q_non_s0=(Sbus - S0).imag,
+                )
 
                 if len(changed) > 0:
+                    any_ctrl_change = True
                     # adjust internal variables to the new pq|pv values
                     blck1_idx = np.r_[pv, pq, p, pqv]
                     blck2_idx = np.r_[pq, p]
@@ -224,11 +280,25 @@ def FDPF(nc: NumericalCircuit,
                     B2_factorization = splu(B2[np.ix_(blck3_idx, blck2_idx)])
 
             if distribute_slack and normQ < 1e-2:
-                ok, delta = compute_slack_distribution(Scalc=Scalc,
-                                                       vd=vd_,
-                                                       bus_installed_power=bus_installed_power)
+                ok, delta = compute_slack_distribution(
+                    Scalc=Scalc,
+                    vd=vd_,
+                    bus_installed_power=bus_installed_power,
+                    Sbus=Sbus,
+                    tol=tol,
+                )
                 if ok:
                     S0 += delta
+                    any_ctrl_change = True
+
+            if any_ctrl_change:
+                Sbus = cf.compute_zip_power(S0, I0, Y0, Vm)
+                mis = (Scalc - Sbus) / Vm
+                dP = mis[blck1_idx].real
+                dQ = mis[blck3_idx].imag
+                normP = norm(dP, np.inf)
+                normQ = norm(dQ, np.inf)
+                converged = normP < tol and normQ < tol
 
         F = np.r_[dP, dQ]  # concatenate again
         normF = norm(F, np.inf)

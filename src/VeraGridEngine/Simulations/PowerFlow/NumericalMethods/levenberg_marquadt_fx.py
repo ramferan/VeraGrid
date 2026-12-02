@@ -50,6 +50,9 @@ def levenberg_marquardt_fx(problem: PfFormulationTemplate,
     # initialize the problem state
     error, converged, x, f = problem.update(x, update_controls=False)
 
+    if converged:
+        error, converged, x, f = problem.update(x, update_controls=True)
+
     # save the error evolution
     error_evolution = np.zeros(max_iter + 1)
     error_evolution[iter_] = problem.error

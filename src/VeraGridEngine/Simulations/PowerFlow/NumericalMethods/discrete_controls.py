@@ -180,9 +180,53 @@ def control_q_direct(V, Vm, Vset, Q, Qmax, Qmin, types, original_types, verbose=
 
 
 @nb.jit(cache=True)
+def _clamp_pv_q_limits_nb(Scalc: CxVec,
+                          S0: CxVec,
+                          pv: IntVec,
+                          Qmin: Vec,
+                          Qmax: Vec,
+                          q_fixed_s0: Vec,
+                          q_non_s0: Vec) -> Tuple[IntVec, IntVec]:
+    """Clamp reactive power on PV buses while preserving local fixed/ZIP/droop Q.
+
+    :param Scalc: Calculated nodal power injections in p.u.
+    :param S0: Scheduled constant-power nodal injections in p.u. (modified in place)
+    :param pv: PV bus indices
+    :param Qmin: Minimum controllable reactive power per bus in p.u.
+    :param Qmax: Maximum controllable reactive power per bus in p.u.
+    :param q_fixed_s0: Non-controlling constant-power Q included in S0 in p.u.
+    :param q_non_s0: Non-S0 voltage-dependent Q (ZIP/droop/async) in Sbus in p.u.
+    :return: (changed_buses, pv_positions)
+    """
+    n_pv = len(pv)
+    changed = np.empty(n_pv, dtype=np.int64)
+    pv_pos = np.empty(n_pv, dtype=np.int64)
+    n_changed = 0
+
+    for k in range(n_pv):
+        i = pv[k]
+        if Qmin[i] > Qmax[i]:
+            continue
+        Q_ctrl = Scalc[i].imag - q_fixed_s0[i] - q_non_s0[i]
+        if Q_ctrl > Qmax[i]:
+            S0[i] = np.complex128(complex(S0[i].real, Qmax[i] + q_fixed_s0[i]))
+            changed[n_changed] = i
+            pv_pos[n_changed] = k
+            n_changed += 1
+        elif Q_ctrl < Qmin[i]:
+            S0[i] = np.complex128(complex(S0[i].real, Qmin[i] + q_fixed_s0[i]))
+            changed[n_changed] = i
+            pv_pos[n_changed] = k
+            n_changed += 1
+
+    return changed[:n_changed], pv_pos[:n_changed]
+
+
 def control_q_inside_method(Scalc: CxVec, S0: CxVec,
                             pv: IntVec, pq: IntVec, pqv: IntVec, p: IntVec,
-                            Qmin: Vec, Qmax: Vec):
+                            Qmin: Vec, Qmax: Vec,
+                            q_fixed_s0: Vec | None = None,
+                            q_non_s0: Vec | None = None):
     """
     Control of reactive power within the numerical method
     :param Scalc: Calculated power array (changed inside)
@@ -193,29 +237,32 @@ def control_q_inside_method(Scalc: CxVec, S0: CxVec,
     :param p: array of p bus indices (changed inside)
     :param Qmin: Array of lower reactive power limits per bus in p.u.
     :param Qmax: Array of upper reactive power limits per bus in p.u.
-    :return: any change?, Scalc, Sbus, pv, pq, pqv, p
+    :param q_fixed_s0: Non-controlling fixed Q in S0 per bus in p.u.
+    :param q_non_s0: Non-S0 reactive power per bus in p.u.
+    :return: changed, pv, pq, pqv, p
     """
-    pv_indices = list()
-    changed = list()
-    for k, i in enumerate(pv):
-        Q = Scalc[i].imag
-        if Q > Qmax[i]:
-            S0[i] = np.complex128(complex(S0[i].real, Qmax[i]))
-            changed.append(i)
-            pv_indices.append(k)
-        elif Q < Qmin[i]:
-            S0[i] = np.complex128(complex(S0[i].real, Qmin[i]))
-            changed.append(i)
-            pv_indices.append(k)
+    if q_fixed_s0 is None:
+        q_fixed_s0 = np.zeros(len(S0), dtype=float)
+    if q_non_s0 is None:
+        q_non_s0 = np.zeros(len(S0), dtype=float)
 
-    if len(changed) > 0:
+    changed_arr, pv_pos = _clamp_pv_q_limits_nb(
+        Scalc=Scalc,
+        S0=S0,
+        pv=pv,
+        Qmin=Qmin,
+        Qmax=Qmax,
+        q_fixed_s0=q_fixed_s0,
+        q_non_s0=q_non_s0,
+    )
+
+    if len(changed_arr) > 0:
         # convert PV nodes to PQ
-        pq_new = np.array(changed)
-        pq = np.concatenate((pq, pq_new))
-        pv = np.delete(pv, pv_indices)
+        pq = np.concatenate((pq, changed_arr.astype(pq.dtype)))
+        pv = np.delete(pv, pv_pos)
         pq.sort()
 
-    return changed, pv, pq, pqv, p
+    return changed_arr.tolist(), pv, pq, pqv, p
 
 
 @nb.jit(cache=True)
@@ -286,10 +333,11 @@ def control_discrete_shunts(Vm: Vec,
     return changed_bus_idx, changed_delta_y, n_changed
 
 
-@nb.jit()
 def control_q_for_generalized_method(Scalc: CxVec, S0: CxVec,
                                      pv: IntVec, i_u_vm: IntVec, i_k_q: IntVec,
-                                     Qmin: Vec, Qmax: Vec):
+                                     Qmin: Vec, Qmax: Vec,
+                                     q_fixed_s0: Vec | None = None,
+                                     q_non_s0: Vec | None = None):
     """
     Control of reactive power within the numerical method
     Assume we only want to change regular PV buses to PQ buses (as in the conventional method)
@@ -300,29 +348,35 @@ def control_q_for_generalized_method(Scalc: CxVec, S0: CxVec,
     :param i_k_q: array of buses with known Q (changed inside)
     :param Qmin: Array of lower bus reactive power limits per bus in p.u.
     :param Qmax: Array of upper bus reactive power limits per bus in p.u.
+    :param q_fixed_s0: Non-controlling fixed Q in S0 per bus in p.u.
+    :param q_non_s0: Non-S0 reactive power per bus in p.u.
     :return: list of changed buses, i_u_vm, i_k_q
     """
-    changed = list()
+    if q_fixed_s0 is None:
+        q_fixed_s0 = np.zeros(len(S0), dtype=float)
+    if q_non_s0 is None:
+        q_non_s0 = np.zeros(len(S0), dtype=float)
 
-    for k, i in enumerate(pv):
-        Q = Scalc[i].imag
-        if Q > Qmax[i]:
-            S0[i] = np.complex128(complex(S0[i].real, Qmax[i]))
-            changed.append(i)
-        elif Q < Qmin[i]:
-            S0[i] = np.complex128(complex(S0[i].real, Qmin[i]))
-            changed.append(i)
+    changed_arr, _ = _clamp_pv_q_limits_nb(
+        Scalc=Scalc,
+        S0=S0,
+        pv=pv,
+        Qmin=Qmin,
+        Qmax=Qmax,
+        q_fixed_s0=q_fixed_s0,
+        q_non_s0=q_non_s0,
+    )
 
-    if len(changed) > 0:
+    if len(changed_arr) > 0:
         # convert PV nodes to PQ
         # we are able to avoid deletions
-        vm_to_q = np.array(changed)
+        vm_to_q = changed_arr.astype(i_k_q.dtype)
         i_k_q = np.concatenate((i_k_q, vm_to_q))
         i_u_vm = np.concatenate((i_u_vm, vm_to_q))
         i_k_q.sort()
         i_u_vm.sort()
 
-    return changed, i_u_vm, i_k_q
+    return changed_arr.tolist(), i_u_vm, i_k_q
 
 
 @nb.jit(cache=True)
@@ -582,19 +636,30 @@ class QvDroopControlState:
         )
 
 
-def compute_slack_distribution(Scalc: CxVec, vd: IntVec, bus_installed_power: Vec) -> Tuple[bool, Vec]:
+def compute_slack_distribution(Scalc: CxVec,
+                               vd: IntVec,
+                               bus_installed_power: Vec,
+                               Sbus: CxVec | None = None,
+                               tol: float = 1e-9) -> Tuple[bool, Vec]:
     """
-    Slack distribution logic
-    :param Scalc: Computed power array
+    Slack distribution logic.
+    Redistributes only the unallocated slack active-power imbalance (Scalc - Sbus on
+    reference buses) proportionally to bus installed power so scheduled generation
+    and slack contribution are preserved without draining the slack bus to 0 MW.
+    :param Scalc: Computed power array in p.u.
     :param vd: slack indices
     :param bus_installed_power: Amount of installed power
-    :return: is slack division possible?
+    :param Sbus: Scheduled/current bus injection array in p.u. (optional; legacy fallback if None)
+    :param tol: Minimum absolute slack imbalance in p.u. before triggering redistribution
+    :return: is slack division possible?, per-bus active-power delta in p.u.
     """
-    # Distribute the slack power
-    slack_power = Scalc[vd].real.sum()
-    total_installed_power = bus_installed_power.sum()
+    if Sbus is not None:
+        slack_power = float(np.sum(Scalc[vd].real - Sbus[vd].real))
+    else:
+        slack_power = float(np.sum(Scalc[vd].real))
+    total_installed_power = float(np.sum(bus_installed_power))
 
-    if total_installed_power > 0.0:
+    if total_installed_power > 0.0 and abs(slack_power) > tol:
         delta = slack_power * bus_installed_power / total_installed_power
         ok = True
     else:
