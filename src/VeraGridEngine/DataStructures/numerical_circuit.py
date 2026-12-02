@@ -742,6 +742,27 @@ class NumericalCircuit:
             return self.vsc_data
         return None
 
+    def get_srap_available_power(self) -> Vec:
+        """
+        Compute current per-bus SRAP available power (MW) from active generators and batteries.
+        """
+        avail = np.zeros(self.nbus, dtype=float)
+        bus_active = self.bus_data.active
+        for gen_like in (self.generator_data, self.battery_data):
+            if gen_like.nelm > 0:
+                valid = (
+                    (gen_like.bus_idx >= 0)
+                    & gen_like.active.astype(bool)
+                    & gen_like.srap_enabled.astype(bool)
+                    & (gen_like.p > 0.0)
+                )
+                if np.any(valid):
+                    b_idx = gen_like.bus_idx[valid]
+                    on_active_bus = bus_active[b_idx].astype(bool)
+                    if np.any(on_active_bus):
+                        np.add.at(avail, b_idx[on_active_bus], gen_like.p[valid][on_active_bus])
+        return avail
+
     def set_con_or_ra_status(self,
                              event_list: List[Contingency | RemedialAction],
                              revert: bool = False) -> Vec:

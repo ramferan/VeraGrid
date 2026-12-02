@@ -27,7 +27,6 @@ class ContingencyAnalysisOptions(OptionsTemplate):
         "srap_max_power",
         "srap_top_n",
         "srap_deadband",
-        "srap_rever_to_nominal_rating",
         "srap_revert_to_nominal_rating",
         "detailed_massive_report",
         "contingency_deadband",
@@ -44,7 +43,7 @@ class ContingencyAnalysisOptions(OptionsTemplate):
         GCProp(key="srap_max_power", tpe=float),
         GCProp(key="srap_top_n", tpe=int),
         GCProp(key="srap_deadband", tpe=float),
-        GCProp(key="srap_rever_to_nominal_rating", tpe=bool),
+        GCProp(key="srap_revert_to_nominal_rating", tpe=bool),
         GCProp(key="detailed_massive_report", tpe=bool),
         GCProp(key="contingency_deadband", tpe=float),
         GCProp(key="contingency_groups", tpe=SubObjectType.ObjectsList),
@@ -61,7 +60,8 @@ class ContingencyAnalysisOptions(OptionsTemplate):
                  detailed_massive_report: bool = False,
                  contingency_deadband: float = 0.0,
                  contingency_method=ContingencyMethod.PowerFlow,
-                 contingency_groups: Union[List[ContingencyGroup], None] = None):
+                 contingency_groups: Union[List[ContingencyGroup], None] = None,
+                 srap_revert_to_nominal_rating: bool | None = None):
         """
         ContingencyAnalysisOptions
         :param pf_options: PowerFlowOptions
@@ -95,11 +95,24 @@ class ContingencyAnalysisOptions(OptionsTemplate):
 
         self.srap_deadband: float = srap_deadband
 
-        self.srap_revert_to_nominal_rating: bool = srap_rever_to_nominal_rating
+        self.srap_revert_to_nominal_rating: bool = (
+            srap_rever_to_nominal_rating
+            if srap_revert_to_nominal_rating is None
+            else bool(srap_revert_to_nominal_rating)
+        )
 
         self.detailed_massive_report = detailed_massive_report
 
         self.contingency_deadband = contingency_deadband
 
         self.contingency_groups: Union[List[ContingencyGroup], None] = contingency_groups
+
+    @property
+    def srap_rever_to_nominal_rating(self) -> bool:
+        """Backward-compatible alias for srap_revert_to_nominal_rating."""
+        return self.srap_revert_to_nominal_rating
+
+    @srap_rever_to_nominal_rating.setter
+    def srap_rever_to_nominal_rating(self, value: bool) -> None:
+        self.srap_revert_to_nominal_rating = bool(value)
 
