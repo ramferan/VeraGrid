@@ -863,18 +863,15 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
     def _compute_sbus(self, V: CxVec, Vm: Vec) -> CxVec:
         """
         Compute bus ZIP + asynchronous machine injections in p.u. for short-circuit power flow.
+        In SC mode, self.I0 represents a global-frame Norton current injection on all buses.
         """
         Qag = self._compute_sc_asynchronous_generator_q_per_bus(V=V)
-        Sbus = compute_zip_power(self.S0, self.I0, self.Y0, Vm)
-        dc_buses: np.ndarray = self.nc.bus_data.is_dc.astype(bool)
-        if np.any(dc_buses):
-            Sbus[dc_buses] = (
-                self.S0[dc_buses]
-                + V[dc_buses] * np.conj(self.I0[dc_buses])
-                + (Vm[dc_buses] ** 2) * np.conj(self.Y0[dc_buses])
-            )
-        Sbus += 1j * Qag / self.nc.Sbase
-        return Sbus
+        return (
+            self.S0
+            + 1j * Qag / self.nc.Sbase
+            + V * np.conj(self.I0)
+            + (Vm ** 2) * np.conj(self.Y0)
+        )
 
     def _compute_sc_asynchronous_generator_q_per_bus(self, V: CxVec) -> Vec:
         """
@@ -3148,7 +3145,7 @@ class PfAcDcWithNegativePolesSc(PfFormulationTemplate):
             Yi=self.adm.Ybus.indices,
             Yp=self.adm.Ybus.indptr,
             Yx=self.adm.Ybus.data,
-            is_dc=self.nc.bus_data.is_dc.astype(int),
+            is_dc=np.ones(self.nc.nbus, dtype=int),
         )
 
         return J_sym
