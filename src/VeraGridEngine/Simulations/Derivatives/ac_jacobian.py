@@ -7,7 +7,10 @@ from numpy import float64, int32
 import numpy as np
 from scipy.sparse import csr_matrix, csc_matrix
 from VeraGridEngine.Simulations.Derivatives.csr_derivatives import dSbus_dV_numba_sparse_csr
-from VeraGridEngine.Simulations.Derivatives.csc_derivatives import dSbus_dV_numba_sparse_csc
+from VeraGridEngine.Simulations.Derivatives.csc_derivatives import (
+    dSbus_dV_numba_sparse_csc,
+    dSbus_dV_zip_numba_sparse_csc,
+)
 from VeraGridEngine.basic_structures import IntVec, CxVec
 from VeraGridEngine.Utils.NumericalMethods.common import make_lookup
 from VeraGridEngine.Utils.Sparse.csc2 import CSC
@@ -284,32 +287,29 @@ def AC_jacobian(Ybus: csc_matrix, V: CxVec, pvpq: IntVec, pq: IntVec) -> CSC:
 
 
 @jit(nopython=True)
-def create_J_vc_csc(nbus: int, Yx: CxVec, Yp: IntVec, Yi: IntVec, V: CxVec,
-                    idx_dtheta: IntVec, idx_dVm: IntVec, idx_dP: IntVec, idx_dQ: IntVec) -> CSC:
+def _assemble_J_vc_csc(nbus: int,
+                       dS_dVm_x: CxVec,
+                       dS_dVa_x: CxVec,
+                       Yp: IntVec,
+                       Yi: IntVec,
+                       idx_dtheta: IntVec,
+                       idx_dVm: IntVec,
+                       idx_dP: IntVec,
+                       idx_dQ: IntVec) -> CSC:
     """
-    Calculates Jacobian in CSC format.
+    Assemble the voltage-controlled AC power-flow Jacobian in CSC format from precomputed dS/dVm and dS/dVa arrays.
 
-    J has the shape
-
-              idx_dtheta      idx_dVm
-    idx_dP  | dP_dVa        | dP_dVm |
-    idx_dQ  | dQ_dVa        | dQ_dVm |
-
-    :param nbus:
-    :param Yx:
-    :param Yp:
-    :param Yi:
-    :param V:
-    :param idx_dtheta: pv, pq, p, pqv
-    :param idx_dVm: pq, p
-    :param idx_dP: pv, pq, p, pqv
-    :param idx_dQ: pq, pqv
-    :return: Jacobina matrix
+    :param nbus: Number of buses
+    :param dS_dVm_x: dS/dVm values matching Ybus CSC sparsity
+    :param dS_dVa_x: dS/dVa values matching Ybus CSC sparsity
+    :param Yp: Ybus column pointers
+    :param Yi: Ybus row indices
+    :param idx_dtheta: Columns for voltage angles
+    :param idx_dVm: Columns for voltage magnitudes
+    :param idx_dP: Rows for active power mismatch
+    :param idx_dQ: Rows for reactive power mismatch
+    :return: Assembled Jacobian matrix
     """
-
-    # create Jacobian from fast calc of dS_dV
-    dS_dVm_x, dS_dVa_x = dSbus_dV_numba_sparse_csc(Yx, Yp, Yi, V, np.abs(V))
-
     nj = len(idx_dtheta) + len(idx_dVm)
     nnz_estimate = 5 * len(dS_dVm_x)
     J = CSC(nj, nj, nnz_estimate, False)
@@ -381,6 +381,57 @@ def create_J_vc_csc(nbus: int, Yx: CxVec, Yp: IntVec, Yi: IntVec, V: CxVec,
     J.indptr[p] = nnz
     J.resize(nnz)
     return J
+
+
+@jit(nopython=True)
+def create_J_vc_csc(nbus: int, Yx: CxVec, Yp: IntVec, Yi: IntVec, V: CxVec,
+                    idx_dtheta: IntVec, idx_dVm: IntVec, idx_dP: IntVec, idx_dQ: IntVec) -> CSC:
+    """
+    Calculates Jacobian in CSC format.
+
+    J has the shape
+
+              idx_dtheta      idx_dVm
+    idx_dP  | dP_dVa        | dP_dVm |
+    idx_dQ  | dQ_dVa        | dQ_dVm |
+
+    :param nbus:
+    :param Yx:
+    :param Yp:
+    :param Yi:
+    :param V:
+    :param idx_dtheta: pv, pq, p, pqv
+    :param idx_dVm: pq, p
+    :param idx_dP: pv, pq, p, pqv
+    :param idx_dQ: pq, pqv
+    :return: Jacobian matrix
+    """
+    dS_dVm_x, dS_dVa_x = dSbus_dV_numba_sparse_csc(Yx, Yp, Yi, V, np.abs(V))
+    return _assemble_J_vc_csc(nbus, dS_dVm_x, dS_dVa_x, Yp, Yi, idx_dtheta, idx_dVm, idx_dP, idx_dQ)
+
+
+@jit(nopython=True)
+def create_J_vc_zip_csc(nbus: int, Yx: CxVec, Yp: IntVec, Yi: IntVec, V: CxVec,
+                        I0: CxVec, Y0: CxVec,
+                        idx_dtheta: IntVec, idx_dVm: IntVec, idx_dP: IntVec, idx_dQ: IntVec) -> CSC:
+    """
+    Calculate the voltage-controlled AC power-flow Jacobian including ZIP I0 and Y0 voltage sensitivities.
+
+    :param nbus: Number of buses
+    :param Yx: Ybus CSC values
+    :param Yp: Ybus CSC column pointers
+    :param Yi: Ybus CSC row indices
+    :param V: Complex bus voltages
+    :param I0: Constant-current ZIP injections in p.u.
+    :param Y0: Constant-admittance ZIP injections in p.u.
+    :param idx_dtheta: Columns for voltage angles
+    :param idx_dVm: Columns for voltage magnitudes
+    :param idx_dP: Rows for active power mismatch
+    :param idx_dQ: Rows for reactive power mismatch
+    :return: Jacobian matrix in CSC format
+    """
+    dS_dVm_x, dS_dVa_x = dSbus_dV_zip_numba_sparse_csc(Yx, Yp, Yi, V, np.abs(V), I0, Y0)
+    return _assemble_J_vc_csc(nbus, dS_dVm_x, dS_dVa_x, Yp, Yi, idx_dtheta, idx_dVm, idx_dP, idx_dQ)
 
 
 def AC_jacobianVc(Ybus: csc_matrix, V: CxVec, idx_dtheta: IntVec, idx_dVm: IntVec, idx_dQ: IntVec) -> CSC:

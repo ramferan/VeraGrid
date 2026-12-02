@@ -96,7 +96,8 @@ def adv_jacobian(nbus: int,
                  Yi: IntVec,
                  Yp: IntVec,
                  Yx: CxVec,
-                 dQinj_dVm: CSC) -> CSC:
+                 dQinj_dVm: CSC,
+                 is_dc: IntVec) -> CSC:
     """
     Analytic Jacobian of the AC/DC formulation
     Rows as in compute_f:
@@ -182,7 +183,7 @@ def adv_jacobian(nbus: int,
     hvdc_range = np.arange(nhvdc)
 
     # -------- ROW 1 + ROW 2 (Sbus): bus-bus derivatives (including I0 Norton current) --------
-    dSy_dVm_x, dSy_dVa_x = dSbus_dV_with_I0_numba_sparse_csc(Yx, Yp, Yi, V, Vm, I0)
+    dSy_dVm_x, dSy_dVa_x = dSbus_dV_with_I0_numba_sparse_csc(Yx, Yp, Yi, V, Vm, I0, is_dc)
 
     dS_dVm = CxCSC(nbus, nbus, len(dSy_dVm_x), False).set(Yi, Yp, dSy_dVm_x)
     dS_dVa = CxCSC(nbus, nbus, len(dSy_dVa_x), False).set(Yi, Yp, dSy_dVa_x)
@@ -804,7 +805,7 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         self.use_autodiff_jacobian: bool = self.options.use_autodiff_jacobian
 
         self.V0: CxVec = V0
-        self.S0: CxVec = S0
+        self.S0: CxVec = S0.copy()
         self.I0: CxVec = I0
         # We move Y0 to Ybus diagonal to improve convergence, so self.Y0 set to zeros
         self.Y0: CxVec = np.zeros_like(Y0)
@@ -927,6 +928,39 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
 
         # warm-start the DC pole currents once the pole voltages carry the right signs
         self._seed_pdc_pole_currents()
+
+    def _compute_sbus(self, V: CxVec, Vm: Vec) -> CxVec:
+        """
+        Compute bus ZIP + asynchronous machine + reactive droop injections in p.u.
+        """
+        Qag = compute_asynchronous_generator_q_per_bus(
+            nbus=self.nc.bus_data.nbus,
+            V=V,
+            gen_bus_idx=self.nc.generator_data.bus_idx,
+            gen_active=self.nc.generator_data.active,
+            gen_types=self.nc.generator_data.tpe_int,
+            Rs=self.nc.generator_data.Rs,
+            Xs=self.nc.generator_data.Xs,
+            Xm=self.nc.generator_data.Xm,
+            Rr=self.nc.generator_data.Rr,
+            Xr=self.nc.generator_data.Xr,
+            P=self.nc.generator_data.p,
+            Snom=self.nc.generator_data.snom,
+        )
+        Sbus = compute_zip_power(self.S0, self.I0, self.Y0, Vm)
+        # DC current sources act on a fixed signed axis. Using |V| on the
+        # negative pole reverses its physical current.
+        dc_buses: np.ndarray = self.nc.bus_data.is_dc.astype(bool)
+        if np.any(dc_buses):
+            Sbus[dc_buses] = (
+                self.S0[dc_buses]
+                + V[dc_buses] * np.conj(self.I0[dc_buses])
+                + (Vm[dc_buses] ** 2) * np.conj(self.Y0[dc_buses])
+            )
+        Sbus += 1j * Qag / self.nc.Sbase
+        Sbus += 1j * self.static_droop.delta_q_bus(V)
+        Sbus += 1j * self.shunt_droop.delta_q_bus(V)
+        return Sbus
 
     def _get_branch_taps(self, m: Vec | None = None, tau: Vec | None = None) -> tuple[Vec, Vec]:
         """Combine fixed branch data with the existing tap control variables.
@@ -2458,25 +2492,7 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
 
         V = polar_to_rect(Vm_, Va_)
 
-        # Asynchronous Generators --------------------------------------------------------------------------------------
-        Qag = compute_asynchronous_generator_q_per_bus(nbus=self.nc.bus_data.nbus,
-                                                       V=V,
-                                                       gen_bus_idx=self.nc.generator_data.bus_idx,
-                                                       gen_active=self.nc.generator_data.active,
-                                                       gen_types=self.nc.generator_data.tpe_int,
-                                                       Rs=self.nc.generator_data.Rs,
-                                                       Xs=self.nc.generator_data.Xs,
-                                                       Xm=self.nc.generator_data.Xm,
-                                                       Rr=self.nc.generator_data.Rr,
-                                                       Xr=self.nc.generator_data.Xr,
-                                                       P=self.nc.generator_data.p,
-                                                       Snom=self.nc.generator_data.snom)
-
-        # Use V instead of Vm (not a device-centered axis). Thus avoid compute_zip_power()
-        # We add self.Y0 despite it being zero
-        Sbus = self.S0 + 1j * Qag / self.nc.Sbase + V * np.conj(self.I0) + V * np.conj(V) * np.conj(self.Y0)
-        Sbus += 1j * self.static_droop.delta_q_bus(V)
-        Sbus += 1j * self.shunt_droop.delta_q_bus(V)
+        Sbus = self._compute_sbus(V=V, Vm=Vm_)
         Scalc_passive = compute_power(adm_.Ybus, V)
 
         Pf_cbr = calcSf(k=self.k_cbr_pf,
@@ -2745,6 +2761,7 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
             branch_ctrl_change = False
             m_fixed_idx = list()
             tau_fixed_idx = list()
+            Sbus_curr = self._compute_sbus(self.V, self.Vm)
 
             # generator reactive power limits
             # condition to enter:
@@ -2757,9 +2774,17 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                 # only update once, from voltage regulated to PQ injection
                 i_k_vm = np.setdiff1d(np.arange(self.nc.nbus), self.i_u_vm)
                 pv = np.intersect1d(i_k_vm, self.i_k_p)
-                changed, i_u_vm, i_k_q = control_q_for_generalized_method(self.Scalc, self.S0,
-                                                                          pv, self.i_u_vm, self.i_k_q,
-                                                                          self.Qmin, self.Qmax)
+                changed, i_u_vm, i_k_q = control_q_for_generalized_method(
+                    self.Scalc,
+                    self.S0,
+                    pv,
+                    self.i_u_vm,
+                    self.i_k_q,
+                    self.Qmin,
+                    self.Qmax,
+                    q_fixed_s0=self.nc.bus_data.q_fixed / self.nc.Sbase,
+                    q_non_s0=(Sbus_curr - self.S0).imag,
+                )
 
                 if len(changed) > 0:
                     any_change = True
@@ -2788,7 +2813,9 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                 ok, delta = compute_slack_distribution(
                     Scalc=self.Scalc,
                     vd=vd,
-                    bus_installed_power=self.nc.bus_data.installed_power
+                    bus_installed_power=self.nc.bus_data.installed_power,
+                    Sbus=Sbus_curr,
+                    tol=self.options.tolerance,
                 )
                 if ok:
                     any_change = True
@@ -3102,15 +3129,7 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
         """
 
         V = polar_to_rect(self.Vm, self.Va)
-        Sbus = compute_zip_power(self.S0, self.I0, self.Y0, self.Vm)
-        # DC current sources act on a fixed signed axis. Using |V| on the
-        # negative pole reverses its physical current and disagrees with compute_f.
-        dc_buses: np.ndarray = self.nc.bus_data.is_dc.astype(bool)
-        Sbus[dc_buses] = (self.S0[dc_buses]
-                         + V[dc_buses] * np.conj(self.I0[dc_buses])
-                         + np.abs(V[dc_buses]) ** 2 * np.conj(self.Y0[dc_buses]))
-        Sbus += 1j * self.static_droop.delta_q_bus(V)
-        Sbus += 1j * self.shunt_droop.delta_q_bus(V)
+        Sbus = self._compute_sbus(V=V, Vm=self.Vm)
         Imax_vsc = self.nc.vsc_data.rates / self.nc.Sbase
 
         # Update Ybus with the new taps
@@ -3409,7 +3428,8 @@ class PfAcDcWithNegativePoles(PfFormulationTemplate):
                 Yi=self.adm.Ybus.indices,
                 Yp=self.adm.Ybus.indptr,
                 Yx=self.adm.Ybus.data,
-                dQinj_dVm=dQinj_dVm
+                dQinj_dVm=dQinj_dVm,
+                is_dc=self.nc.bus_data.is_dc.astype(int),
             )
             return J_sym
 

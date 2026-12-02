@@ -42,13 +42,14 @@ def newton_raphson_fx(problem: PfFormulationTemplate,
         return problem.get_solution(elapsed=time.time() - start, iterations=0)
 
     # set the problem state
-    error, converged, _, f = problem.update(x, update_controls=False)
+    error, converged, x, f = problem.update(x, update_controls=False)
 
     if not np.all(np.isfinite(f)):
         logger.add_error("Newton-Raphson's initial residual is not finite")
         return problem.get_solution(elapsed=time.time() - start, iterations=0)
-    else:
-        pass
+
+    if converged:
+        error, converged, x, f = problem.update(x, update_controls=True)
 
     iteration = 0
     error0 = error

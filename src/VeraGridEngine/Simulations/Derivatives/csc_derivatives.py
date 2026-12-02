@@ -96,18 +96,46 @@ def dSbus_dV_numba_sparse_csc(Yx: CxVec, Yp: IntVec, Yi: IntVec, V: CxVec, Vm: V
 
 
 @njit(cache=True)
+def dSbus_dV_zip_numba_sparse_csc(Yx: CxVec, Yp: IntVec, Yi: IntVec,
+                                  V: CxVec, Vm: Vec, I0: CxVec, Y0: CxVec) -> Tuple[CxVec, CxVec]:
+    """Compute d(Scalc - Sbus_zip)/dVm and d(Scalc - Sbus_zip)/dVa in CSC format.
+
+    On AC buses, Sbus = S0 + Vm * conj(I0) + Vm^2 * conj(Y0), so subtracting
+    Sbus adds -conj(I0) - 2 * Vm * conj(Y0) to the diagonal of dS_dVm.
+
+    :param Yx: data of Ybus in CSC format
+    :param Yp: indptr of Ybus in CSC format
+    :param Yi: indices of Ybus in CSC format
+    :param V: Voltages vector
+    :param Vm: voltage modules vector
+    :param I0: Constant-current ZIP injections vector in p.u.
+    :param Y0: Constant-admittance ZIP injections vector in p.u.
+    :return: dS_dVm, dS_dVa data ordered in the CSC format to match the indices of Ybus
+    """
+    dS_dVm_x, dS_dVa_x = dSbus_dV_numba_sparse_csc(Yx, Yp, Yi, V, Vm)
+    n = len(Yp) - 1
+    for j in range(n):
+        for k in range(Yp[j], Yp[j + 1]):
+            if Yi[k] == j:
+                dS_dVm_x[k] += -np.conj(I0[j]) - 2.0 * Vm[j] * np.conj(Y0[j])
+                break
+    return dS_dVm_x, dS_dVa_x
+
+
+@njit(cache=True)
 def dSbus_dV_with_I0_numba_sparse_csc(Yx: CxVec, Yp: IntVec, Yi: IntVec,
-                                       V: CxVec, Vm: Vec, I0: CxVec) -> Tuple[CxVec, CxVec]:
+                                       V: CxVec, Vm: Vec, I0: CxVec,
+                                       is_dc: IntVec) -> Tuple[CxVec, CxVec]:
     """
     Compute the power injection derivatives w.r.t the voltage module and angle,
     including the contribution from Norton current injections I0.
 
     The power balance is: dS = V * conj(Ybus @ V) - Sbus
-    where Sbus includes: V * conj(I0)
+    where Sbus includes Vm * conj(I0) on AC buses and V * conj(I0) on DC buses.
 
     The I0 contribution to derivatives (diagonal only):
-        dS/dVa from -V*conj(I0): -j * V * conj(I0)
-        dS/dVm from -V*conj(I0): -E * conj(I0)  where E = V/|V|
+        AC bus: dS/dVa += 0, dS/dVm += -conj(I0)
+        DC bus: dS/dVa += -j * V * conj(I0), dS/dVm += -E * conj(I0) where E = V/|V|
 
     :param Yx: data of Ybus in CSC format
     :param Yp: indptr of Ybus in CSC format
@@ -115,6 +143,7 @@ def dSbus_dV_with_I0_numba_sparse_csc(Yx: CxVec, Yp: IntVec, Yi: IntVec,
     :param V: Voltages vector
     :param Vm: voltage modules vector
     :param I0: Norton current injections vector
+    :param is_dc: 1 for DC buses (fixed signed axis), 0 for AC buses (magnitude-based I0)
     :return: dS_dVm, dS_dVa data ordered in the CSC format to match the indices of Ybus
     """
     # init buffer vector
@@ -156,10 +185,13 @@ def dSbus_dV_with_I0_numba_sparse_csc(Yx: CxVec, Yp: IntVec, Yi: IntVec,
 
             if j == i:
                 # Add I0 contribution to diagonal elements
-                # d/dVa[-V * conj(I0)] = -j * V * conj(I0)
-                # d/dVm[-V * conj(I0)] = -E * conj(I0)
-                dS_dVa_x[k] += -1j * V[j] * np.conj(I0[j])
-                dS_dVm_x[k] += -E[j] * np.conj(I0[j])
+                if is_dc[j] != 0:
+                    # DC bus with fixed signed axis: S_I = V * conj(I0)
+                    dS_dVa_x[k] += -1j * V[j] * np.conj(I0[j])
+                    dS_dVm_x[k] += -E[j] * np.conj(I0[j])
+                else:
+                    # AC bus (ZIP Norton current scales with |V|): S_I = Vm * conj(I0)
+                    dS_dVm_x[k] += -np.conj(I0[j])
 
     return dS_dVm_x, dS_dVa_x
 

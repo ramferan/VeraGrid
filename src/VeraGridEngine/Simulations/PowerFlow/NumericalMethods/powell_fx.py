@@ -94,6 +94,9 @@ def powell_fx(problem: PfFormulationTemplate,
     delta = trust
     f_error, converged, x, f = problem.update(x, update_controls=False)
 
+    if converged:
+        f_error, converged, x, f = problem.update(x, update_controls=True)
+
     if problem.converged:
         return problem.get_solution(elapsed=time.time() - start, iterations=0)
 
