@@ -1030,7 +1030,7 @@ def multi_island_pf_nc(nc: NumericalCircuit,
             Sbus_input=Sbus_input,
         )
 
-        if not results.converged and not has_static_droop:
+        if not results.converged and not has_static_droop and options.retry_with_other_methods:
             logger.add_warning(
                 msg="Control-aware power flow did not converge; falling back to the "
                     "limited-support solver, which does NOT enforce branch/VSC/HVDC "
