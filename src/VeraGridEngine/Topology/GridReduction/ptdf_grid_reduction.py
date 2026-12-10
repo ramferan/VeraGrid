@@ -14,7 +14,8 @@ from VeraGridEngine.Devices.Injections.battery import Battery
 from VeraGridEngine.Devices.Injections.static_generator import StaticGenerator
 from VeraGridEngine.Devices.Injections.load import Load
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import (LinearAnalysisTs, LinearAnalysis,
-                                                                      get_hvdc_Pdc_ts)
+                                                                      get_hvdc_Pdc_ts,
+                                                                      _compute_distributed_slack_weights)
 from VeraGridEngine.enumerations import BusMode, GeneratorControlMode
 
 
@@ -281,12 +282,14 @@ def _collapse_generators(generators: List[Generator], bus: "Bus",
     :return: Single collapsed Generator object
     """
     total_P = 0.0
+    total_Snom = 0.0
     any_voltage_controlled = False
 
-    # Sum P (weighted by active status)
+    # Sum P and Snom (weighted by active status)
     for gen in generators:
         if gen.active:
             total_P += gen.P
+            total_Snom += gen.Snom
         if gen.is_controlled:
             any_voltage_controlled = True
 
@@ -302,7 +305,8 @@ def _collapse_generators(generators: List[Generator], bus: "Bus",
         name = f"collapsed SRAP gen @ {bus.name}"
     else:
         name = f"collapsed non-SRAP gen @ {bus.name}"
-    collapsed_gen = Generator(name=name, P=total_P, srap_enabled=srap_enabled, control_mode=control_mode)
+    collapsed_gen = Generator(name=name, P=total_P, Snom=total_Snom,
+                              srap_enabled=srap_enabled, control_mode=control_mode)
 
     if has_ts and nt > 0:
         # Sum time-series profiles (already weighted by active status)
@@ -1090,9 +1094,9 @@ def ptdf_reduction_projected(grid: MultiCircuit,
     APgen_yes_srap = total_gen_yes_srap_orig - total_gen_yes_srap_new
     APload = total_load_orig - total_load_new  # both are probably negative
     
-    # Determine where to put the extra power
+    # Determine where to put the extra power (must lie in the null-space of PTDF)
     n2 = grid.get_bus_number()
-    extra_power_allocation = np.zeros(n2, dtype=bool) 
+    alloc_weights = np.zeros(n2, dtype=float)
 
     if not distribute_slack:
         # Find slack bus index
@@ -1101,61 +1105,35 @@ def ptdf_reduction_projected(grid: MultiCircuit,
             if grid.buses[i].is_slack:
                 slack_idx = i
                 break
-        
+
         if slack_idx != -1:
             # Put everything on slack bus
-            extra_power_allocation[slack_idx] = True
-            denom = 1.0
-        else:
-            # Fallback to boundary if no slack bus found (weird but possible)
-            extra_power_allocation[boundary_indices_new] = True
-            denom = float(len(boundary_indices_new))
-    else:
-        # Enters here if distribute slack is True
-
-        # Previously we were allocating the deficient to the boundary even if
-        # they were not in the slack set, so it perturbed the flows 
-        participating = np.zeros(n2, dtype=bool)
-        for island in lin2.islands:
-            itypes = island.bus_data.bus_types
-            gidx = island.bus_data.original_idx
-            for li in range(len(gidx)):
-                if itypes[li] == BusMode.PV_tpe.value or itypes[li] == BusMode.Slack_tpe.value:
-                    participating[int(gidx[li])] = True
-
-        # The compensation generators created are meant to be more like PQ 
-        # buses rather than setting the voltage. 
-        # Do not change the indices type because of that
-        part_idx = np.where(participating)[0]
-        if len(part_idx) > 0:
-            extra_power_allocation[part_idx] = True
-            denom = float(len(part_idx))
+            alloc_weights[slack_idx] = 1.0
         elif len(boundary_indices_new) > 0:
-            # Fallback if no participating buses were found, to the boundary
-            extra_power_allocation[boundary_indices_new] = True
-            denom = float(len(boundary_indices_new))
-        else:
-            denom = 0.0
-
-    if denom > 0:
-        extra_Pgen_no_srap_per_bus = APgen_no_srap / denom
-        extra_Pgen_yes_srap_per_bus = APgen_yes_srap / denom
-        extra_Pload_per_bus = APload / denom
+            # Fallback to boundary if no slack bus found (weird but possible)
+            alloc_weights[boundary_indices_new] = 1.0 / float(len(boundary_indices_new))
     else:
-        extra_Pgen_no_srap_per_bus = 0.0
-        extra_Pgen_yes_srap_per_bus = 0.0
-        extra_Pload_per_bus = 0.0
+        # Enters here if distribute slack is True:
+        # Match LinearAnalysis's exact distributed slack weights (proportional to bus_installed_power)
+        try:
+            alloc_weights = _compute_distributed_slack_weights(
+                bus_types=nc2.bus_data.bus_types,
+                bus_installed_power=nc2.bus_data.installed_power,
+            )
+        except ValueError:
+            if len(boundary_indices_new) > 0:
+                alloc_weights[boundary_indices_new] = 1.0 / float(len(boundary_indices_new))
 
     for i in range(n2):
 
         bus = grid.buses[i]
-        
-        # Check allocation
-        alloc = extra_power_allocation[i]
-        
-        extra_gen = extra_Pgen_no_srap_per_bus if alloc else 0.0
-        extra_gen_srap = extra_Pgen_yes_srap_per_bus if alloc else 0.0
-        extra_load = -extra_Pload_per_bus if alloc else 0.0
+
+        # Check allocation weight
+        w_i = float(alloc_weights[i])
+
+        extra_gen = APgen_no_srap * w_i
+        extra_gen_srap = APgen_yes_srap * w_i
+        extra_load = -APload * w_i
 
         P_gen_no_srap_to_add = dP_gen[i] + extra_gen
         P_gen_yes_srap_to_add = dP_gen_srap[i] + extra_gen_srap
@@ -1167,10 +1145,10 @@ def ptdf_reduction_projected(grid: MultiCircuit,
             gen_srap_prof = -dPbus_gen_srap_ts[:, i]
             load_prof = dPbus_load_ts[:, i]
 
-            if alloc and denom > 0:
-                gen_prof = gen_prof + APgen_no_srap_ts / denom
-                gen_srap_prof = gen_srap_prof + APgen_yes_srap_ts / denom
-                load_prof = load_prof - APload_ts / denom
+            if w_i > 0.0:
+                gen_prof = gen_prof + APgen_no_srap_ts * w_i
+                gen_srap_prof = gen_srap_prof + APgen_yes_srap_ts * w_i
+                load_prof = load_prof - APload_ts * w_i
         else:
             gen_prof = None
             gen_srap_prof = None
@@ -1183,9 +1161,10 @@ def ptdf_reduction_projected(grid: MultiCircuit,
         load_ts_needed = load_prof is not None and np.any(np.abs(load_prof) > tol)
 
         if abs(P_gen_no_srap_to_add) > tol or gen_ts_needed:
-            # Q mode gen
+            # Q mode gen (Snom=0.0 so compensation does not alter bus_installed_power)
             elm_gen = Generator(name=f"compensated gen {i}",
                                 P=P_gen_no_srap_to_add,
+                                Snom=0.0,
                                 srap_enabled=False,
                                 control_mode=GeneratorControlMode.Q)
 
@@ -1197,9 +1176,10 @@ def ptdf_reduction_projected(grid: MultiCircuit,
             grid.add_generator(bus=bus, api_obj=elm_gen)
 
         if abs(P_gen_yes_srap_to_add) > tol or gen_srap_ts_needed:
-            # Q mode gen like we do with the SRAP ones
+            # Q mode gen like we do with the SRAP ones (Snom=0.0 to preserve installed_power)
             elm_gen = Generator(name=f"compensated gen {i}",
                                 P=P_gen_yes_srap_to_add,
+                                Snom=0.0,
                                 srap_enabled=True,
                                 control_mode=GeneratorControlMode.Q)
 
