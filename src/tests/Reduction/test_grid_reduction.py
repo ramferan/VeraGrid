@@ -1362,6 +1362,80 @@ def test_ptdf_reduction_ree_execution() -> None:
     assert red2.get_bus_number() == 2
 
 
+def test_ptdf_projected_distributed_slack_installed_power_weights():
+    """
+    Ensure ptdf_reduction_projected(..., distribute_slack=True) weights the deficit
+    by bus_installed_power and sets Snom=0.0 on compensated generators so Base (N)
+    flows match LinearAnalysis and PowerFlow(Linear) with distributed_slack=True.
+    """
+    from VeraGridEngine.Compilers.circuit_to_data import compile_numerical_circuit_at
+
+    grid = gce.MultiCircuit()
+    b0 = gce.Bus("B0", Vnom=400.0, is_slack=True)
+    b1 = gce.Bus("B1", Vnom=400.0)
+    b2 = gce.Bus("B2", Vnom=400.0)
+    b3 = gce.Bus("B3_ext", Vnom=400.0)
+    for b in (b0, b1, b2, b3):
+        grid.add_bus(b)
+
+    for i, (u, v, x) in enumerate([
+        (b0, b1, 0.02),
+        (b1, b2, 0.03),
+        (b0, b2, 0.04),
+        (b1, b3, 0.015),
+        (b2, b3, 0.025),
+    ]):
+        grid.add_line(gce.Line(u, v, name=f"L{i}", r=0.001, x=x, b=0.0, rate=1000.0))
+
+    # Distinct installed powers (100 vs 500 vs 200 MVA) so uniform weights != installed_power weights
+    grid.add_generator(b0, gce.Generator("G0", P=80.0, Snom=100.0, control_mode=gce.GeneratorControlMode.V))
+    grid.add_generator(b1, gce.Generator("G1", P=120.0, Snom=500.0, control_mode=gce.GeneratorControlMode.V))
+    grid.add_generator(b2, gce.Generator("G2", P=60.0, Snom=200.0, control_mode=gce.GeneratorControlMode.V))
+    grid.add_generator(b3, gce.Generator("G3_ext", P=90.0, Snom=150.0, control_mode=gce.GeneratorControlMode.Q))
+
+    grid.add_load(b0, gce.Load("D0", P=50.0))
+    grid.add_load(b1, gce.Load("D1", P=110.0))
+    grid.add_load(b2, gce.Load("D2", P=40.0))
+    grid.add_load(b3, gce.Load("D3_ext", P=180.0))
+
+    lin_opt = gce.LinearAnalysisOptions(distribute_slack=True, correct_values=False)
+    pf_opt = gce.PowerFlowOptions(solver_type=gce.SolverType.Linear, distributed_slack=True)
+
+    lin_orig = gce.LinearAnalysisDriver(grid=grid, options=lin_opt)
+    lin_orig.run()
+    pf_orig = gce.PowerFlowDriver(grid=grid, options=pf_opt)
+    pf_orig.run()
+
+    red_grid, _ = ptdf_reduction_projected(
+        grid=grid.copy(),
+        reduction_bus_indices=[3],
+        distribute_slack=True,
+    )
+
+    nc_red = compile_numerical_circuit_at(red_grid)
+    np.testing.assert_allclose(nc_red.bus_data.installed_power, [100.0, 500.0, 200.0], atol=1e-9)
+
+    orig_idx = {br.idtag: i for i, br in enumerate(grid.get_branches())}
+    red_brs = red_grid.get_branches()
+    fi = [orig_idx[br.idtag] for br in red_brs]
+
+    lin_red = gce.LinearAnalysisDriver(grid=red_grid, options=lin_opt)
+    lin_red.run()
+    pf_red = gce.PowerFlowDriver(grid=red_grid, options=pf_opt)
+    pf_red.run()
+
+    np.testing.assert_allclose(
+        np.real(lin_red.results.Sf),
+        np.real(lin_orig.results.Sf)[fi],
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.real(pf_red.results.Sf),
+        np.real(pf_orig.results.Sf)[fi],
+        atol=1e-6,
+    )
+
+
 if __name__ == '__main__':
     # test_ward_reduction()
     # test_ptdf_projected_14_reduction()
