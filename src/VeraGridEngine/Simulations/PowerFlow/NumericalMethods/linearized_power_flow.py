@@ -415,62 +415,48 @@ def acdc_lin_pf(nc: NumericalCircuit,
     Va = np.angle(V0)
     Vm = np.abs(V0)
 
-    # mount the base matrix
-    A = sp.lil_matrix((n, n))
-    Af = sp.lil_matrix((nc.nbr, n))
+    # mount the base matrix (vectorized COO -> CSC)
+    F = nc.passive_branch_data.F
+    T = nc.passive_branch_data.T
+    is_dc_f = nc.bus_data.is_dc[F]
+    is_dc_t = nc.bus_data.is_dc[T]
+    bad = np.where(is_dc_f != is_dc_t)[0]
+    if bad.size > 0:
+        raise AttributeError(f"The branch {int(bad[0])} is nether fully AC not fully DC :(")
 
-    # per branch susceptance, kept to build the phase shift term of the flows later
-    ys_arr: Vec = np.zeros(nc.nbr, dtype=float)
+    active_f = nc.passive_branch_data.active.astype(float)
+    ys_dc = active_f / (nc.passive_branch_data.R + 1e-20)
+    ys_ac = active_f / (nc.passive_branch_data.X * nc.active_branch_data.tap_module + 1e-20)
+    ys_arr: Vec = np.where(is_dc_f & is_dc_t, ys_dc, ys_ac)
 
-    for k in range(nc.nbr):
-        f = nc.passive_branch_data.F[k]
-        t = nc.passive_branch_data.T[k]
+    br_idx = np.arange(nc.nbr)
+    Af = sp.coo_matrix(
+        (np.r_[ys_arr, -ys_arr], (np.r_[br_idx, br_idx], np.r_[F, T])),
+        shape=(nc.nbr, n),
+    ).tocsc()
 
-        if nc.bus_data.is_dc[f] and nc.bus_data.is_dc[t]:
-            # this is a dc branch
-            ys: float = float(nc.passive_branch_data.active[k]) / (nc.passive_branch_data.R[k] + 1e-20)
-
-        elif not nc.bus_data.is_dc[f] and not nc.bus_data.is_dc[t]:
-            # AC branch, where the DC susceptance includes the tap module
-            m: float = float(nc.active_branch_data.tap_module[k])
-            ys = float(nc.passive_branch_data.active[k]) / (nc.passive_branch_data.X[k] * m + 1e-20)
-
-        else:
-            # this is an error
-            raise AttributeError(f"The branch {k} is nether fully AC not fully DC :(")
-
-        ys_arr[k] = ys
-        Af[k, f] = ys
-        Af[k, t] = -ys
-
-        A[f, f] += ys
-        A[f, t] -= ys
-        A[t, f] -= ys
-        A[t, t] += ys
+    A_branches_csc = sp.coo_matrix(
+        (np.r_[ys_arr, -ys_arr, -ys_arr, ys_arr], (np.r_[F, F, T, T], np.r_[F, T, F, T])),
+        shape=(n, n),
+    ).tocsc()
 
     # Copy because of the droop saturation loop
-    A_branches = A.copy()
+    A = A_branches_csc.tolil()
     vsc_model: VscLinearModel = build_vsc_linear_model(nc=nc)
     vsc_pinned: Vec = np.full(nc.vsc_data.nelm, np.nan, dtype=float)
     p_vsc: Vec = add_vsc_linear_terms(nc=nc, model=vsc_model, A=A, pinned=vsc_pinned)
 
     # detect how to slice
-    no_slack = list()
-    dc_sl = list()
-    ac_sl = list()
-    for i in range(n):
-        if nc.bus_data.is_dc[i]:
-            if nc.bus_data.is_vm_controlled[i]:
-                dc_sl.append(i)
-            else:
-                no_slack.append(i)
-        else:
-            if nc.bus_data.is_vm_controlled[i] and nc.bus_data.is_va_controlled[i]:
-                ac_sl.append(i)
-            else:
-                no_slack.append(i)
+    is_dc_bus = nc.bus_data.is_dc
+    is_vm_ctrl = nc.bus_data.is_vm_controlled
+    is_va_ctrl = nc.bus_data.is_va_controlled
+    dc_sl_mask = is_dc_bus & is_vm_ctrl
+    ac_sl_mask = (~is_dc_bus) & is_vm_ctrl & is_va_ctrl
+    no_slack = np.where(~(dc_sl_mask | ac_sl_mask))[0].tolist()
+    dc_sl = np.where(dc_sl_mask)[0].tolist()
+    ac_sl = np.where(ac_sl_mask)[0].tolist()
 
-    Ared = A[no_slack, :][:, no_slack]
+    Ared = A.tocsc()[no_slack, :][:, no_slack]
 
     # Compute the power injection at the flat voltage this model assumes, for the same
     # reason as in linear_pf
@@ -564,7 +550,7 @@ def acdc_lin_pf(nc: NumericalCircuit,
         if newly_pinned == 0:
             saturating = False  # every converter respects its rating, the solution stands
         else:
-            A_it = A_branches.copy()
+            A_it = A_branches_csc.tolil()
             p_vsc = add_vsc_linear_terms(nc=nc, model=vsc_model, A=A_it, pinned=vsc_pinned)
             Va = np.zeros(n)
             Va[vd] = np.angle(V0[vd])

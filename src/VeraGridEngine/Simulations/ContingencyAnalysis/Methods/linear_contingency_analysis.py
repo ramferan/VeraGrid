@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: MPL-2.0
 from __future__ import annotations
 from typing import Callable, List
+import hashlib
 import numpy as np
 import numba as nb
 from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
@@ -70,6 +71,21 @@ def _compute_linear_base_flows(nc: NumericalCircuit,
     return flows_n
 
 
+def _nc_ptdf_state_key(nc: NumericalCircuit, distribute_slack: bool) -> bytes:
+    """Hash the compiled NumericalCircuit arrays that determine LinearAnalysis.PTDF."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(nc.bus_data.bus_types.tobytes())
+    h.update(nc.passive_branch_data.active.tobytes())
+    h.update(nc.active_branch_data.tap_module.tobytes())
+    if nc.nvsc > 0:
+        h.update(nc.vsc_data.active.tobytes())
+    if nc.nhvdc > 0:
+        h.update(nc.hvdc_data.active.tobytes())
+    if distribute_slack:
+        h.update(nc.bus_data.installed_power.tobytes())
+    return h.digest()
+
+
 def _compute_post_contingency_ptdf(
         nc: NumericalCircuit,
         options: ContingencyAnalysisOptions,
@@ -77,19 +93,27 @@ def _compute_post_contingency_ptdf(
         mon_idx: IntVec,
         default_ptdf: Mat,
         multi_contingency,
+        post_con_ptdf_cache: dict | None = None,
 ):
     """Compute direct post-contingency PTDF when islanding fallback encounters contingency-rate overloads."""
     if np.any(np.abs(c_flow[mon_idx]) > nc.passive_branch_data.contingency_rates[mon_idx]):
-        return (
-            LinearAnalysis(
-                nc=nc,
-                distributed_slack=options.lin_options.distribute_slack,
-                correct_values=options.lin_options.correct_values,
-                converters_as_setpoint=True,
-                use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf,
-            ).PTDF,
-            None,
+        cache_key = (
+            _nc_ptdf_state_key(nc, options.lin_options.distribute_slack)
+            if post_con_ptdf_cache is not None
+            else None
         )
+        if cache_key is not None and cache_key in post_con_ptdf_cache:
+            return post_con_ptdf_cache[cache_key], None
+        ptdf = LinearAnalysis(
+            nc=nc,
+            distributed_slack=options.lin_options.distribute_slack,
+            correct_values=options.lin_options.correct_values,
+            converters_as_setpoint=True,
+            use_jacobian_ptdf=options.lin_options.use_jacobian_ptdf,
+        ).PTDF
+        if cache_key is not None:
+            post_con_ptdf_cache[cache_key] = ptdf
+        return ptdf, None
     return default_ptdf, multi_contingency
 
 
@@ -107,7 +131,8 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                                 t: int | None = None,
                                 t_prob=1.0,
                                 logger: Logger | None = None,
-                                report_progress: bool = False) -> ContingencyAnalysisResults:
+                                report_progress: bool = False,
+                                post_con_ptdf_cache: dict | None = None) -> ContingencyAnalysisResults:
     """
     Run N-1 simulation in series with HELM, non-linear solution
     :param nc: NumericalCircuit
@@ -203,6 +228,7 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                             mon_idx=mon_idx,
                             default_ptdf=linear_analysis.PTDF,
                             multi_contingency=multi_contingency,
+                            post_con_ptdf_cache=post_con_ptdf_cache,
                         )
                 finally:
                     nc.set_con_or_ra_status(event_list=contingencies, revert=True)
@@ -396,6 +422,7 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                             mon_idx=mon_idx,
                             default_ptdf=linear_analysis.PTDF,
                             multi_contingency=multi_contingency,
+                            post_con_ptdf_cache=post_con_ptdf_cache,
                         )
                 finally:
                     nc.set_con_or_ra_status(event_list=contingencies, revert=True)

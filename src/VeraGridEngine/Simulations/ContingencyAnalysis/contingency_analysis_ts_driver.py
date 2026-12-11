@@ -291,6 +291,7 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
         area_names, bus_area_indices, F, T, hvdc_F, hvdc_T = self.grid.get_branch_areas_info()
 
         std_dev_counter = WeldorfOnlineStdDevMat(nrow=results.nt, ncol=results.nbranch)
+        post_con_ptdf_cache: dict = {}
 
         for it, t in enumerate(self.time_indices):
 
@@ -321,7 +322,8 @@ class ContingencyAnalysisTimeSeriesDriver(TimeSeriesDriverTemplate):
                 is_cancel=self.is_cancel,
                 t=int(t),
                 t_prob=t_prob,
-                logger=self.logger
+                logger=self.logger,
+                post_con_ptdf_cache=post_con_ptdf_cache,
             )
 
             results.S[it, :] = max_abs_per_col(res_t.Sbus.real)
