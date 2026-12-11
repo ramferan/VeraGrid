@@ -17,6 +17,7 @@ from VeraGridEngine.Simulations.ContingencyAnalysis.Methods.srap import (
     solve_corrective_pst,
     solve_simultaneous_srap,
     solve_simultaneous_srap_with_pst,
+    solve_single_branch_pst,
 )
 from VeraGridEngine.Utils.Sparse.csc_numba import get_sparse_array_numba
 
@@ -1177,13 +1178,25 @@ class ContingencyResultsReport:
         sec_p_limit = np.zeros(0, dtype=float)
         sec_psdf_mat: Mat | None = None
         has_sec_built = False
-        psdf_full_eff: Mat | None = None
+        surv_cols: np.ndarray | None = None
+
+        def _eval_base_psdf(rows: np.ndarray, cols: np.ndarray) -> Mat:
+            if len(rows) == 0 or len(cols) == 0:
+                return np.zeros((len(rows), len(cols)), dtype=float)
+            res = base_pst_data[6][np.ix_(rows, cols)].copy()
+            if len(multi_contingency.branch_indices) > 0:
+                res += multi_contingency.mlodf_factors[rows, :] @ base_pst_data[6][np.ix_(multi_contingency.branch_indices, cols)]
+            if multi_contingency.island_zero_branches is not None and len(multi_contingency.island_zero_branches) > 0:
+                zero_mask = np.isin(rows, multi_contingency.island_zero_branches)
+                if np.any(zero_mask):
+                    res[zero_mask, :] = 0.0
+            return res
 
         if use_pst_corrective and PTDF is not None and len(unacceptable_record_indices) > 0:
             unacc_m_arr = np.array([records[idx]["m"] for idx in unacceptable_record_indices], dtype=int)
 
             if base_pst_data is not None and multi_contingency is not None:
-                b_idx, b_f, b_t, b_k, b_lb, b_ub, b_psdf = base_pst_data
+                b_idx, b_f, b_t, b_k, b_lb, b_ub, _ = base_pst_data
                 if len(b_idx) > 0:
                     surv = np.ones(len(b_idx), dtype=bool)
                     if len(multi_contingency.branch_indices) > 0:
@@ -1194,19 +1207,14 @@ class ContingencyResultsReport:
                         surv &= ~np.isin(b_f, multi_contingency.island_disconnected_buses)
                         surv &= ~np.isin(b_t, multi_contingency.island_disconnected_buses)
                     if np.any(surv):
-                        psdf_surv = b_psdf[:, surv].copy()
-                        if len(multi_contingency.branch_indices) > 0:
-                            psdf_surv += multi_contingency.mlodf_factors @ psdf_surv[multi_contingency.branch_indices, :]
-                        if multi_contingency.island_zero_branches is not None and len(multi_contingency.island_zero_branches) > 0:
-                            psdf_surv[multi_contingency.island_zero_branches, :] = 0.0
-                        pst_indices = b_idx[surv]
-                        pst_F = b_f[surv]
-                        pst_T = b_t[surv]
-                        pst_K = b_k[surv]
-                        pst_lb = b_lb[surv]
-                        pst_ub = b_ub[surv]
-                        unacc_psdf = psdf_surv[unacc_m_arr, :]
-                        psdf_full_eff = psdf_surv
+                        surv_cols = np.flatnonzero(surv)
+                        pst_indices = b_idx[surv_cols]
+                        pst_F = b_f[surv_cols]
+                        pst_T = b_t[surv_cols]
+                        pst_K = b_k[surv_cols]
+                        pst_lb = b_lb[surv_cols]
+                        pst_ub = b_ub[surv_cols]
+                        unacc_psdf = _eval_base_psdf(unacc_m_arr, surv_cols)
             else:
                 pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub = _get_controllable_psts(
                     nc=nc,
@@ -1233,7 +1241,7 @@ class ContingencyResultsReport:
 
             if len(pst_indices) > 0:
                 max_span = np.maximum(np.abs(pst_lb), np.abs(pst_ub))
-                eff_cols = np.flatnonzero(np.max(np.abs(unacc_psdf) * max_span[None, :], axis=0) >= 1e-3)
+                eff_cols = np.flatnonzero(np.max(np.abs(unacc_psdf) * max_span[None, :], axis=0) >= 0.1)
                 if len(eff_cols) == 0:
                     pst_indices = np.zeros(0, dtype=int)
                 elif len(eff_cols) < len(pst_indices):
@@ -1244,8 +1252,8 @@ class ContingencyResultsReport:
                     pst_lb = pst_lb[eff_cols]
                     pst_ub = pst_ub[eff_cols]
                     unacc_psdf = unacc_psdf[:, eff_cols]
-                    if psdf_full_eff is not None:
-                        psdf_full_eff = psdf_full_eff[:, eff_cols]
+                    if surv_cols is not None:
+                        surv_cols = surv_cols[eff_cols]
 
             if len(pst_indices) > 0:
                 unacc_p_arr = np.array([records[idx]["p_c"] for idx in unacceptable_record_indices], dtype=float)
@@ -1258,8 +1266,8 @@ class ContingencyResultsReport:
                     excluded_branches=unacc_m_arr,
                 )
                 has_sec_built = True
-                if psdf_full_eff is not None:
-                    sec_psdf_mat = psdf_full_eff[sec_branches, :] if len(sec_branches) > 0 else np.zeros((0, len(pst_indices)), dtype=float)
+                if surv_cols is not None:
+                    sec_psdf_mat = _eval_base_psdf(sec_branches, surv_cols)
                 else:
                     sec_psdf_mat = _compute_psdf_matrix(
                         rows=sec_branches,
@@ -1270,27 +1278,55 @@ class ContingencyResultsReport:
                         multi_contingency=multi_contingency,
                         PTDF=PTDF,
                     )
-                unacc_s_max = np.array(
-                    [
-                        max(abs(records[idx]["p_c"]) - records[idx]["p_limit_pst"], 0.0)
-                        if records[idx]["ov_status"] == 2
-                        else np.inf
-                        for idx in unacceptable_record_indices
-                    ],
-                    dtype=float,
-                )
-                dtau_2a, prim_dp_2a, sec_ok_2a = solve_corrective_pst(
-                    prim_psdf=unacc_psdf,
-                    prim_p_c=unacc_p_arr,
-                    prim_p_limit=unacc_lim_arr,
-                    pst_lb=pst_lb,
-                    pst_ub=pst_ub,
-                    pst_k_mw=pst_K,
-                    sec_psdf=sec_psdf_mat,
-                    sec_p_c=sec_p_c,
-                    sec_p_limit=sec_p_limit,
-                    s_prim_max=unacc_s_max,
-                )
+                dtau_2a = np.zeros(len(pst_indices), dtype=float)
+                prim_dp_2a = np.zeros(len(unacceptable_record_indices), dtype=float)
+                sec_ok_2a = True
+                used_fast_pst = False
+
+                if len(unacceptable_record_indices) == 1:
+                    dtau_fast, dp_fast = solve_single_branch_pst(
+                        psdf_row=unacc_psdf[0, :],
+                        p_c=float(unacc_p_arr[0]),
+                        p_limit=float(unacc_lim_arr[0]),
+                        pst_lb=pst_lb,
+                        pst_ub=pst_ub,
+                        pst_k_mw=pst_K,
+                    )
+                    if len(sec_branches) > 0:
+                        eff_sec_lim_fast = np.maximum(sec_p_limit, np.abs(sec_p_c))
+                        sec_viol_fast = bool(
+                            np.any(np.abs(sec_p_c + sec_psdf_mat @ dtau_fast) > eff_sec_lim_fast + 1e-4)
+                        )
+                    else:
+                        sec_viol_fast = False
+                    if not sec_viol_fast:
+                        dtau_2a = dtau_fast
+                        prim_dp_2a = np.array([dp_fast], dtype=float)
+                        sec_ok_2a = True
+                        used_fast_pst = True
+
+                if not used_fast_pst:
+                    unacc_s_max = np.array(
+                        [
+                            max(abs(records[idx]["p_c"]) - records[idx]["p_limit_pst"], 0.0)
+                            if records[idx]["ov_status"] == 2
+                            else np.inf
+                            for idx in unacceptable_record_indices
+                        ],
+                        dtype=float,
+                    )
+                    dtau_2a, prim_dp_2a, sec_ok_2a = solve_corrective_pst(
+                        prim_psdf=unacc_psdf,
+                        prim_p_c=unacc_p_arr,
+                        prim_p_limit=unacc_lim_arr,
+                        pst_lb=pst_lb,
+                        pst_ub=pst_ub,
+                        pst_k_mw=pst_K,
+                        sec_psdf=sec_psdf_mat,
+                        sec_p_c=sec_p_c,
+                        sec_p_limit=sec_p_limit,
+                        s_prim_max=unacc_s_max,
+                    )
                 if not sec_ok_2a:
                     dtau_2a = np.zeros(len(pst_indices), dtype=float)
                 sec_p_c_pst = (sec_p_c + sec_psdf_mat @ dtau_2a) if len(sec_branches) > 0 else sec_p_c
@@ -1327,9 +1363,10 @@ class ContingencyResultsReport:
                         multi_contingency=multi_contingency,
                         excluded_branches=prim_m_excl,
                     )
+                    sec_p_c_pst = sec_p_c
 
                 use_joint_pst_srap = len(pst_indices) > 0
-                use_lp = use_joint_pst_srap or len(rem_prim_indices) >= 2
+                use_lp = len(rem_prim_indices) >= 2
                 if not use_lp:
                     # Single-branch fast path with one-shot secondary overload verification
                     rec = records[rem_prim_indices[0]]
@@ -1340,28 +1377,55 @@ class ContingencyResultsReport:
                         prim_ptdfc_rows[m0] = ptdfc0
                     sens0, idx0 = get_sparse_array_numba(ptdfc0, threshold=1e-3)
                     buses0 = BusesForSrap(branch_idx=m0, bus_indices=idx0, sensitivities=sens0)
+                    p_start0 = rec["p_pst"] if use_joint_pst_srap else rec["p_c"]
                     solved0, relief0, used_buses0, p_used0 = buses0.compute_greedy_curtailment(
-                        c_flow=rec["p_c"],
+                        c_flow=p_start0,
                         rating=rec["p_limit"],
                         srap_pmax_mw=srap_max_power,
                         available_power=available_power,
                         top_n=top_n,
                     )
                     sec_violated = False
-                    if solved0 and len(sec_branches) > 0 and len(used_buses0) > 0:
-                        sec_ptdf_used = _compute_ptdf_submatrix(
-                            rows=sec_branches,
-                            cols=used_buses0,
-                            multi_contingency=multi_contingency,
-                            PTDF=PTDF,
-                        )
-                        sec_violated = bool(np.any(np.abs(sec_p_c - sec_ptdf_used @ p_used0) > sec_p_limit + 1e-4))
+                    if solved0 and len(used_buses0) > 0:
+                        if use_joint_pst_srap:
+                            rem_set0 = set(rem_prim_indices)
+                            sh_idx0 = [
+                                idx for idx in unacceptable_record_indices
+                                if idx not in rem_set0 and records[idx]["solved_by_pst"]
+                            ]
+                            if len(sh_idx0) > 0:
+                                sh_m0 = np.array([records[idx]["m"] for idx in sh_idx0], dtype=int)
+                                sh_pc0 = np.array([records[idx]["p_pst"] for idx in sh_idx0], dtype=float)
+                                sh_lim0 = np.array(
+                                    [max(abs(records[idx]["p_pst"]), records[idx]["p_limit_pst"]) for idx in sh_idx0],
+                                    dtype=float,
+                                )
+                                chk_branches = np.concatenate((sec_branches, sh_m0))
+                                chk_pc = np.concatenate((sec_p_c_pst, sh_pc0))
+                                chk_lim = np.concatenate((sec_p_limit, sh_lim0))
+                            else:
+                                chk_branches = sec_branches
+                                chk_pc = sec_p_c_pst
+                                chk_lim = sec_p_limit
+                        else:
+                            chk_branches = sec_branches
+                            chk_pc = sec_p_c
+                            chk_lim = sec_p_limit
+
+                        if len(chk_branches) > 0:
+                            sec_ptdf_used = _compute_ptdf_submatrix(
+                                rows=chk_branches,
+                                cols=used_buses0,
+                                multi_contingency=multi_contingency,
+                                PTDF=PTDF,
+                            )
+                            sec_violated = bool(np.any(np.abs(chk_pc - sec_ptdf_used @ p_used0) > chk_lim + 1e-4))
 
                     if sec_violated:
                         use_lp = True
                     else:
                         rec["max_srap_power"] = abs(relief0)
-                        p_post0 = max(abs(rec["p_c"]) - abs(relief0), 0.0)
+                        p_post0 = max(abs(p_start0) - abs(relief0), 0.0)
                         rec["post_srap_flow"] = _flow_mag(p_post0, rec["q_c"])
                         if solved0 and rec["ov_status"] == 2:
                             rec["solved_by_srap"] = True
@@ -1402,8 +1466,8 @@ class ContingencyResultsReport:
                                 dtype=float,
                             )
                             sh_psdf = (
-                                psdf_full_eff[sh_m, :]
-                                if psdf_full_eff is not None
+                                _eval_base_psdf(sh_m, surv_cols)
+                                if surv_cols is not None
                                 else _compute_psdf_matrix(
                                     rows=sh_m,
                                     pst_indices=pst_indices,
@@ -1426,8 +1490,8 @@ class ContingencyResultsReport:
                             sec_all_psdf = sec_psdf_mat
 
                         prim_psdf_2b = (
-                            psdf_full_eff[prim_m_arr, :]
-                            if psdf_full_eff is not None
+                            _eval_base_psdf(prim_m_arr, surv_cols)
+                            if surv_cols is not None
                             else _compute_psdf_matrix(
                                 rows=prim_m_arr,
                                 pst_indices=pst_indices,
