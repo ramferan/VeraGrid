@@ -11,6 +11,7 @@ from VeraGridEngine.DataStructures.numerical_circuit import NumericalCircuit
 from VeraGridEngine.Simulations.PowerFlow.power_flow_options import PowerFlowOptions
 from VeraGridEngine.Simulations.PowerFlow.power_flow_worker import multi_island_pf_nc
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_results import ContingencyAnalysisResults
+from VeraGridEngine.Simulations.ContingencyAnalysis.contingencies_report import compute_base_pst_psdf
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearAnalysis, LinearMultiContingencies
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_options import ContingencyAnalysisOptions
 from VeraGridEngine.basic_structures import Logger, CxVec, IntVec, StrVec, Mat, Vec
@@ -201,6 +202,7 @@ def linear_contingency_analysis(nc: NumericalCircuit,
         (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pf.idx())
         | (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pt.idx())
     ))
+    base_pst_data = compute_base_pst_psdf(nc=nc, PTDF=linear_analysis.PTDF) if has_controllable_pst else None
 
     # for each contingency group
     for ic, multi_contingency in enumerate(linear_multiple_contingencies.multi_contingencies):
@@ -295,7 +297,8 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                                    top_n=options.srap_top_n,
                                    srap_simultaneous=options.srap_simultaneous,
                                    use_pst_corrective=options.use_pst_corrective,
-                                   post_con_active=post_con_active)
+                                   post_con_active=post_con_active,
+                                   base_pst_data=base_pst_data if mc_for_report is not None else None)
 
         # report progress
         if t is None:
@@ -405,6 +408,7 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
         (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pf.idx())
         | (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pt.idx())
     ))
+    base_pst_data = compute_base_pst_psdf(nc=nc, PTDF=linear_analysis.PTDF) if has_controllable_pst else None
 
     # for each contingency group
     for ic, multi_contingency in enumerate(linear_multiple_contingencies.multi_contingencies):
@@ -499,7 +503,8 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                                    top_n=options.srap_top_n,
                                    srap_simultaneous=options.srap_simultaneous,
                                    use_pst_corrective=options.use_pst_corrective,
-                                   post_con_active=post_con_active)
+                                   post_con_active=post_con_active,
+                                   base_pst_data=base_pst_data if mc_for_report is not None else None)
 
         # report progress
         if t is None:

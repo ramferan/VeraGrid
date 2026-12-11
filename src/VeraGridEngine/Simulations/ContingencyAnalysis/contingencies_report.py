@@ -136,19 +136,23 @@ def _build_secondary_guards(
         excluded_branches: IntVec,
 ):
     """Identify healthy monitored branches and their active-power headroom under contingency."""
-    active_mon = mon_idx[nc.passive_branch_data.active[mon_idx].astype(bool)]
-    if len(active_mon) == 0:
+    if len(mon_idx) == 0:
         empty_i = np.zeros(0, dtype=int)
         empty_f = np.zeros(0, dtype=float)
         return empty_i, empty_f, empty_f
 
-    exclude = set(int(x) for x in excluded_branches)
+    keep = np.zeros(nc.nbr, dtype=bool)
+    keep[mon_idx] = True
+    keep &= nc.passive_branch_data.active.astype(bool)
+    if len(excluded_branches) > 0:
+        keep[excluded_branches] = False
     if multi_contingency is not None:
-        exclude.update(int(x) for x in multi_contingency.branch_indices)
-        if multi_contingency.island_zero_branches is not None:
-            exclude.update(int(x) for x in multi_contingency.island_zero_branches)
+        if len(multi_contingency.branch_indices) > 0:
+            keep[multi_contingency.branch_indices] = False
+        if multi_contingency.island_zero_branches is not None and len(multi_contingency.island_zero_branches) > 0:
+            keep[multi_contingency.island_zero_branches] = False
 
-    sec_branches = np.array([int(b) for b in active_mon if int(b) not in exclude], dtype=int)
+    sec_branches = np.flatnonzero(keep)
     if len(sec_branches) == 0:
         empty_f = np.zeros(0, dtype=float)
         return sec_branches, empty_f, empty_f
@@ -288,6 +292,24 @@ def _compute_psdf_matrix(
             diff[r_pos, p_col] -= 1.0
 
     return diff * pst_K[None, :]
+
+
+def compute_base_pst_psdf(nc: NumericalCircuit, PTDF: Mat):
+    """
+    Precompute base-case controllable PST metadata and full ``(nbr, n_pst)`` PSDF matrix
+    once per topological state so per-contingency PSDFs can be updated via a single
+    sparse ``mlodf_factors @ base_psdf[branch_indices, :]`` product.
+    """
+    pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub = _get_controllable_psts(
+        nc=nc, multi_contingency=None, post_con_active=None
+    )
+    if len(pst_indices) == 0:
+        return pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub, np.zeros((nc.nbr, 0), dtype=float)
+
+    base_psdf = (PTDF[:, pst_F] - PTDF[:, pst_T]) * pst_K[None, :]
+    for j, p_br in enumerate(pst_indices):
+        base_psdf[int(p_br), j] -= pst_K[j]
+    return pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub, base_psdf
 
 
 class ContingencyTableEntry:
@@ -869,7 +891,8 @@ class ContingencyResultsReport:
                 detailed_massive_report: bool = True,
                 srap_simultaneous: bool = True,
                 use_pst_corrective: bool = False,
-                post_con_active: np.ndarray | None = None):
+                post_con_active: np.ndarray | None = None,
+                base_pst_data: tuple | None = None):
         """
         Analyze contingency results and add them to the report
         :param t: time index
@@ -1154,33 +1177,79 @@ class ContingencyResultsReport:
         sec_p_limit = np.zeros(0, dtype=float)
         sec_psdf_mat: Mat | None = None
         has_sec_built = False
+        psdf_full_eff: Mat | None = None
 
         if use_pst_corrective and PTDF is not None and len(unacceptable_record_indices) > 0:
-            pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub = _get_controllable_psts(
-                nc=nc,
-                multi_contingency=multi_contingency,
-                post_con_active=post_con_active,
-            )
+            unacc_m_arr = np.array([records[idx]["m"] for idx in unacceptable_record_indices], dtype=int)
+
+            if base_pst_data is not None and multi_contingency is not None:
+                b_idx, b_f, b_t, b_k, b_lb, b_ub, b_psdf = base_pst_data
+                if len(b_idx) > 0:
+                    surv = np.ones(len(b_idx), dtype=bool)
+                    if len(multi_contingency.branch_indices) > 0:
+                        surv &= ~np.isin(b_idx, multi_contingency.branch_indices)
+                    if multi_contingency.island_zero_branches is not None and len(multi_contingency.island_zero_branches) > 0:
+                        surv &= ~np.isin(b_idx, multi_contingency.island_zero_branches)
+                    if multi_contingency.island_disconnected_buses is not None and len(multi_contingency.island_disconnected_buses) > 0:
+                        surv &= ~np.isin(b_f, multi_contingency.island_disconnected_buses)
+                        surv &= ~np.isin(b_t, multi_contingency.island_disconnected_buses)
+                    if np.any(surv):
+                        psdf_surv = b_psdf[:, surv].copy()
+                        if len(multi_contingency.branch_indices) > 0:
+                            psdf_surv += multi_contingency.mlodf_factors @ psdf_surv[multi_contingency.branch_indices, :]
+                        if multi_contingency.island_zero_branches is not None and len(multi_contingency.island_zero_branches) > 0:
+                            psdf_surv[multi_contingency.island_zero_branches, :] = 0.0
+                        pst_indices = b_idx[surv]
+                        pst_F = b_f[surv]
+                        pst_T = b_t[surv]
+                        pst_K = b_k[surv]
+                        pst_lb = b_lb[surv]
+                        pst_ub = b_ub[surv]
+                        unacc_psdf = psdf_surv[unacc_m_arr, :]
+                        psdf_full_eff = psdf_surv
+            else:
+                pst_indices, pst_F, pst_T, pst_K, pst_lb, pst_ub = _get_controllable_psts(
+                    nc=nc,
+                    multi_contingency=multi_contingency,
+                    post_con_active=post_con_active,
+                )
+                if len(pst_indices) > 0:
+                    for m_u in unacc_m_arr:
+                        m_int = int(m_u)
+                        if m_int not in prim_ptdfc_rows:
+                            prim_ptdfc_rows[m_int] = _compute_single_ptdfc(
+                                m=m_int, multi_contingency=multi_contingency, PTDF=PTDF
+                            )
+                    unacc_psdf = _compute_psdf_matrix(
+                        rows=unacc_m_arr,
+                        pst_indices=pst_indices,
+                        pst_F=pst_F,
+                        pst_T=pst_T,
+                        pst_K=pst_K,
+                        multi_contingency=multi_contingency,
+                        PTDF=PTDF,
+                        ptdfc_cache=prim_ptdfc_rows,
+                    )
+
             if len(pst_indices) > 0:
-                unacc_m_arr = np.array([records[idx]["m"] for idx in unacceptable_record_indices], dtype=int)
+                max_span = np.maximum(np.abs(pst_lb), np.abs(pst_ub))
+                eff_cols = np.flatnonzero(np.max(np.abs(unacc_psdf) * max_span[None, :], axis=0) >= 1e-3)
+                if len(eff_cols) == 0:
+                    pst_indices = np.zeros(0, dtype=int)
+                elif len(eff_cols) < len(pst_indices):
+                    pst_indices = pst_indices[eff_cols]
+                    pst_F = pst_F[eff_cols]
+                    pst_T = pst_T[eff_cols]
+                    pst_K = pst_K[eff_cols]
+                    pst_lb = pst_lb[eff_cols]
+                    pst_ub = pst_ub[eff_cols]
+                    unacc_psdf = unacc_psdf[:, eff_cols]
+                    if psdf_full_eff is not None:
+                        psdf_full_eff = psdf_full_eff[:, eff_cols]
+
+            if len(pst_indices) > 0:
                 unacc_p_arr = np.array([records[idx]["p_c"] for idx in unacceptable_record_indices], dtype=float)
                 unacc_lim_arr = np.array([records[idx]["p_limit_pst"] for idx in unacceptable_record_indices], dtype=float)
-                for m_u in unacc_m_arr:
-                    m_int = int(m_u)
-                    if m_int not in prim_ptdfc_rows:
-                        prim_ptdfc_rows[m_int] = _compute_single_ptdfc(
-                            m=m_int, multi_contingency=multi_contingency, PTDF=PTDF
-                        )
-                unacc_psdf = _compute_psdf_matrix(
-                    rows=unacc_m_arr,
-                    pst_indices=pst_indices,
-                    pst_F=pst_F,
-                    pst_T=pst_T,
-                    pst_K=pst_K,
-                    multi_contingency=multi_contingency,
-                    PTDF=PTDF,
-                    ptdfc_cache=prim_ptdfc_rows,
-                )
                 sec_branches, sec_p_c, sec_p_limit = _build_secondary_guards(
                     mon_idx=mon_idx,
                     nc=nc,
@@ -1189,15 +1258,18 @@ class ContingencyResultsReport:
                     excluded_branches=unacc_m_arr,
                 )
                 has_sec_built = True
-                sec_psdf_mat = _compute_psdf_matrix(
-                    rows=sec_branches,
-                    pst_indices=pst_indices,
-                    pst_F=pst_F,
-                    pst_T=pst_T,
-                    pst_K=pst_K,
-                    multi_contingency=multi_contingency,
-                    PTDF=PTDF,
-                )
+                if psdf_full_eff is not None:
+                    sec_psdf_mat = psdf_full_eff[sec_branches, :] if len(sec_branches) > 0 else np.zeros((0, len(pst_indices)), dtype=float)
+                else:
+                    sec_psdf_mat = _compute_psdf_matrix(
+                        rows=sec_branches,
+                        pst_indices=pst_indices,
+                        pst_F=pst_F,
+                        pst_T=pst_T,
+                        pst_K=pst_K,
+                        multi_contingency=multi_contingency,
+                        PTDF=PTDF,
+                    )
                 unacc_s_max = np.array(
                     [
                         max(abs(records[idx]["p_c"]) - records[idx]["p_limit_pst"], 0.0)
@@ -1329,15 +1401,19 @@ class ContingencyResultsReport:
                                 [max(abs(records[idx]["p_pst"]), records[idx]["p_limit_pst"]) for idx in shield_indices],
                                 dtype=float,
                             )
-                            sh_psdf = _compute_psdf_matrix(
-                                rows=sh_m,
-                                pst_indices=pst_indices,
-                                pst_F=pst_F,
-                                pst_T=pst_T,
-                                pst_K=pst_K,
-                                multi_contingency=multi_contingency,
-                                PTDF=PTDF,
-                                ptdfc_cache=prim_ptdfc_rows,
+                            sh_psdf = (
+                                psdf_full_eff[sh_m, :]
+                                if psdf_full_eff is not None
+                                else _compute_psdf_matrix(
+                                    rows=sh_m,
+                                    pst_indices=pst_indices,
+                                    pst_F=pst_F,
+                                    pst_T=pst_T,
+                                    pst_K=pst_K,
+                                    multi_contingency=multi_contingency,
+                                    PTDF=PTDF,
+                                    ptdfc_cache=prim_ptdfc_rows,
+                                )
                             )
                             sec_all_branches = np.concatenate((sec_branches, sh_m))
                             sec_all_p_c = np.concatenate((sec_p_c_pst, sh_p_c))
@@ -1349,15 +1425,19 @@ class ContingencyResultsReport:
                             sec_all_p_limit = sec_p_limit
                             sec_all_psdf = sec_psdf_mat
 
-                        prim_psdf_2b = _compute_psdf_matrix(
-                            rows=prim_m_arr,
-                            pst_indices=pst_indices,
-                            pst_F=pst_F,
-                            pst_T=pst_T,
-                            pst_K=pst_K,
-                            multi_contingency=multi_contingency,
-                            PTDF=PTDF,
-                            ptdfc_cache=prim_ptdfc_rows,
+                        prim_psdf_2b = (
+                            psdf_full_eff[prim_m_arr, :]
+                            if psdf_full_eff is not None
+                            else _compute_psdf_matrix(
+                                rows=prim_m_arr,
+                                pst_indices=pst_indices,
+                                pst_F=pst_F,
+                                pst_T=pst_T,
+                                pst_K=pst_K,
+                                multi_contingency=multi_contingency,
+                                PTDF=PTDF,
+                                ptdfc_cache=prim_ptdfc_rows,
+                            )
                         )
                         prim_p_2b_arr = np.array([records[idx]["p_pst"] for idx in rem_prim_indices], dtype=float)
                         rem_pst_lb = pst_lb - dtau_2a
