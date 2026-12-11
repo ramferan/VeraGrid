@@ -501,6 +501,8 @@ def runVeraGrid() -> None:
     qdarktheme.enable_hi_dpi()
 
     app = QApplication(sys.argv)
+    app.setApplicationName("veragrid")
+    app.setDesktopFileName("veragrid")
     translation_controller = ApplicationTranslator(app)
     translation_controller.set_language(read_saved_language())
 
