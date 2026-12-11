@@ -29,6 +29,7 @@ class ContingencyAnalysisOptions(OptionsTemplate):
         "srap_deadband",
         "srap_revert_to_nominal_rating",
         "srap_simultaneous",
+        "use_pst_corrective",
         "detailed_massive_report",
         "contingency_deadband",
         "contingency_groups",
@@ -46,6 +47,7 @@ class ContingencyAnalysisOptions(OptionsTemplate):
         GCProp(key="srap_deadband", tpe=float),
         GCProp(key="srap_revert_to_nominal_rating", tpe=bool),
         GCProp(key="srap_simultaneous", tpe=bool),
+        GCProp(key="use_pst_corrective", tpe=bool),
         GCProp(key="detailed_massive_report", tpe=bool),
         GCProp(key="contingency_deadband", tpe=float),
         GCProp(key="contingency_groups", tpe=SubObjectType.ObjectsList),
@@ -64,7 +66,8 @@ class ContingencyAnalysisOptions(OptionsTemplate):
                  contingency_method=ContingencyMethod.PowerFlow,
                  contingency_groups: Union[List[ContingencyGroup], None] = None,
                  srap_revert_to_nominal_rating: bool | None = None,
-                 srap_simultaneous: bool = True):
+                 srap_simultaneous: bool = True,
+                 use_pst_corrective: bool = True):
         """
         ContingencyAnalysisOptions
         :param pf_options: PowerFlowOptions
@@ -105,6 +108,8 @@ class ContingencyAnalysisOptions(OptionsTemplate):
         )
 
         self.srap_simultaneous: bool = bool(srap_simultaneous)
+
+        self.use_pst_corrective: bool = bool(use_pst_corrective)
 
         self.detailed_massive_report = detailed_massive_report
 

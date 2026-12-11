@@ -14,7 +14,7 @@ from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_results
 from VeraGridEngine.Simulations.LinearFactors.linear_analysis import LinearAnalysis, LinearMultiContingencies
 from VeraGridEngine.Simulations.ContingencyAnalysis.contingency_analysis_options import ContingencyAnalysisOptions
 from VeraGridEngine.basic_structures import Logger, CxVec, IntVec, StrVec, Mat, Vec
-from VeraGridEngine.enumerations import SolverType
+from VeraGridEngine.enumerations import SolverType, TapPhaseControl
 
 
 def _compute_linear_base_state(nc: NumericalCircuit,
@@ -197,6 +197,11 @@ def linear_contingency_analysis(nc: NumericalCircuit,
     if report_text is not None:
         report_text('Computing loading...')
 
+    has_controllable_pst = options.use_pst_corrective and bool(np.any(
+        (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pf.idx())
+        | (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pt.idx())
+    ))
+
     # for each contingency group
     for ic, multi_contingency in enumerate(linear_multiple_contingencies.multi_contingencies):
 
@@ -205,6 +210,7 @@ def linear_contingency_analysis(nc: NumericalCircuit,
             con_available_power = nc.bus_data.srap_available_power
             mc_for_report = multi_contingency
             ptdf_for_report = linear_analysis.PTDF
+            post_con_active = None
 
             if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
@@ -219,8 +225,10 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                     dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
                     c_flow = dc_res.Sf.real
                     c_sbus = dc_res.Sbus.real
-                    if options.use_srap:
-                        con_available_power = nc.get_srap_available_power()
+                    if options.use_srap or has_controllable_pst:
+                        post_con_active = nc.passive_branch_data.active.astype(bool).copy()
+                        if options.use_srap:
+                            con_available_power = nc.get_srap_available_power()
                         ptdf_for_report, mc_for_report = _compute_post_contingency_ptdf(
                             nc=nc,
                             options=options,
@@ -285,7 +293,9 @@ def linear_contingency_analysis(nc: NumericalCircuit,
                                    bus_area_indices=bus_area_indices,
                                    area_names=area_names,
                                    top_n=options.srap_top_n,
-                                   srap_simultaneous=options.srap_simultaneous)
+                                   srap_simultaneous=options.srap_simultaneous,
+                                   use_pst_corrective=options.use_pst_corrective,
+                                   post_con_active=post_con_active)
 
         # report progress
         if t is None:
@@ -391,6 +401,11 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
     if report_text is not None:
         report_text('Computing loading...')
 
+    has_controllable_pst = options.use_pst_corrective and bool(np.any(
+        (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pf.idx())
+        | (nc.active_branch_data.tap_phase_control_mode == TapPhaseControl.Pt.idx())
+    ))
+
     # for each contingency group
     for ic, multi_contingency in enumerate(linear_multiple_contingencies.multi_contingencies):
 
@@ -399,6 +414,7 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
             con_available_power = nc.bus_data.srap_available_power
             mc_for_report = multi_contingency
             ptdf_for_report = linear_analysis.PTDF
+            post_con_active = None
 
             if multi_contingency.needs_dc_pf_fallback:
                 contingency_group = linear_multiple_contingencies.contingency_groups_used[ic]
@@ -413,8 +429,10 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                     dc_res = multi_island_pf_nc(nc=nc, options=dc_pf_options, logger=logger)
                     c_flow = dc_res.Sf.real
                     c_sbus = dc_res.Sbus.real
-                    if options.use_srap:
-                        con_available_power = nc.get_srap_available_power()
+                    if options.use_srap or has_controllable_pst:
+                        post_con_active = nc.passive_branch_data.active.astype(bool).copy()
+                        if options.use_srap:
+                            con_available_power = nc.get_srap_available_power()
                         ptdf_for_report, mc_for_report = _compute_post_contingency_ptdf(
                             nc=nc,
                             options=options,
@@ -479,7 +497,9 @@ def linear_contingency_analysis_old(nc: NumericalCircuit,
                                    bus_area_indices=bus_area_indices,
                                    area_names=area_names,
                                    top_n=options.srap_top_n,
-                                   srap_simultaneous=options.srap_simultaneous)
+                                   srap_simultaneous=options.srap_simultaneous,
+                                   use_pst_corrective=options.use_pst_corrective,
+                                   post_con_active=post_con_active)
 
         # report progress
         if t is None:
