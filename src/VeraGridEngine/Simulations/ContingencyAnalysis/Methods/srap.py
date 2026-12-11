@@ -8,6 +8,51 @@ from scipy.optimize import linprog
 from typing import List, Tuple
 from VeraGridEngine.basic_structures import Vec, IntVec, Mat
 
+try:
+    import highspy
+    _HAS_HIGHSPY = True
+    _HIGHS_SOLVER = highspy.Highs()
+    _HIGHS_SOLVER.setOptionValue("output_flag", False)
+    _HIGHS_SOLVER.setOptionValue("threads", 1)
+except ImportError:
+    highspy = None
+    _HAS_HIGHSPY = False
+    _HIGHS_SOLVER = None
+
+
+def _solve_lp_ub(c: Vec, a_ub: Mat, b_ub: Vec, lb: Vec, ub: Vec) -> Tuple[bool, Vec]:
+    """
+    Solve min c^T x s.t. a_ub @ x <= b_ub, lb <= x <= ub using direct highspy.
+    Falls back to scipy.optimize.linprog if highspy is unavailable.
+    """
+    if _HAS_HIGHSPY:
+        num_row, num_col = a_ub.shape
+        lp = highspy.HighsLp()
+        lp.num_col_ = num_col
+        lp.num_row_ = num_row
+        lp.col_cost_ = np.ascontiguousarray(c, dtype=np.float64)
+        lp.col_lower_ = np.ascontiguousarray(lb, dtype=np.float64)
+        lp.col_upper_ = np.where(np.isinf(ub), highspy.kHighsInf, ub).astype(np.float64)
+        lp.row_lower_ = np.full(num_row, -highspy.kHighsInf, dtype=np.float64)
+        lp.row_upper_ = np.ascontiguousarray(b_ub, dtype=np.float64)
+        lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
+        lp.a_matrix_.start_ = np.arange(0, num_col + 1, dtype=np.int32) * num_row
+        lp.a_matrix_.index_ = np.tile(np.arange(num_row, dtype=np.int32), num_col)
+        lp.a_matrix_.value_ = np.asfortranarray(a_ub, dtype=np.float64).ravel(order="F")
+
+        _HIGHS_SOLVER.clearModel()
+        _HIGHS_SOLVER.passModel(lp)
+        _HIGHS_SOLVER.run()
+        if _HIGHS_SOLVER.getModelStatus() == highspy.HighsModelStatus.kOptimal:
+            return True, np.asarray(_HIGHS_SOLVER.getSolution().col_value, dtype=np.float64)
+        return False, np.empty(0, dtype=np.float64)
+
+    bounds = [(float(l), None if np.isinf(u) else float(u)) for l, u in zip(lb, ub)]
+    res = linprog(c=c, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
+    if res.success:
+        return True, np.asarray(res.x, dtype=np.float64)
+    return False, np.empty(0, dtype=np.float64)
+
 
 @nb.jit(cache=True)
 def get_valid_negatives(sensitivities: Vec, p_available: Vec):
@@ -308,7 +353,8 @@ def solve_simultaneous_srap(
     if n_cand == 0 or srap_pmax_mw <= 0.0:
         return np.zeros(n_prim, dtype=bool), np.zeros(n_prim, dtype=float), np.zeros(n_cand, dtype=float), False
 
-    bounds_u = [(0.0, float(av)) for av in cand_avail]
+    lb_u = np.zeros(n_cand, dtype=float)
+    ub_u = np.asarray(cand_avail, dtype=float)
     has_sec = sec_ptdf is not None and sec_p_c is not None and sec_p_limit is not None and len(sec_p_c) > 0
 
     # Phase 1: minimize total SRAP curtailment subject to all primary limits & active secondary guards
@@ -329,17 +375,17 @@ def solve_simultaneous_srap(
             a_parts.append(a_sec)
             b_parts.append(b_sec)
 
-        res = linprog(
+        ok, x_sol = _solve_lp_ub(
             c=np.ones(n_cand, dtype=float),
-            A_ub=np.vstack(a_parts),
+            a_ub=np.vstack(a_parts),
             b_ub=np.concatenate(b_parts),
-            bounds=bounds_u,
-            method="highs",
+            lb=lb_u,
+            ub=ub_u,
         )
-        if not res.success:
+        if not ok:
             break
 
-        u = np.clip(res.x, 0.0, cand_avail)
+        u = np.clip(x_sol, 0.0, cand_avail)
         if not has_sec:
             relief = prim_ptdf @ u
             return np.ones(n_prim, dtype=bool), relief, u, True
@@ -389,19 +435,21 @@ def solve_simultaneous_srap(
             a_parts.append(a_sec_p2)
             b_parts.append(b_sec_p2)
 
-        bounds_p2 = bounds_u + [(0.0, None)] * (n_prim + n_act_sec)
-        res2 = linprog(
+        n_slack_p2 = n_prim + n_act_sec
+        lb_p2 = np.concatenate([lb_u, np.zeros(n_slack_p2, dtype=float)])
+        ub_p2 = np.concatenate([ub_u, np.full(n_slack_p2, np.inf, dtype=float)])
+        ok2, x_sol2 = _solve_lp_ub(
             c=c_p2,
-            A_ub=np.vstack(a_parts),
+            a_ub=np.vstack(a_parts),
             b_ub=np.concatenate(b_parts),
-            bounds=bounds_p2,
-            method="highs",
+            lb=lb_p2,
+            ub=ub_p2,
         )
-        if not res2.success:
+        if not ok2:
             u_best = np.zeros(n_cand, dtype=float)
             break
 
-        u_cand = np.clip(res2.x[:n_cand], 0.0, cand_avail)
+        u_cand = np.clip(x_sol2[:n_cand], 0.0, cand_avail)
         if not has_sec:
             u_best = u_cand
             break
@@ -492,6 +540,64 @@ def _pst_effort_weights(pst_k_mw: Vec, scale: float) -> Vec:
     return scale * (1.0 + 1e-3 * p_idx) * np.maximum(np.abs(pst_k_mw), 1.0)
 
 
+def solve_single_branch_pst(
+        psdf_row: Vec,
+        p_c: float,
+        p_limit: float,
+        pst_lb: Vec,
+        pst_ub: Vec,
+        pst_k_mw: Vec,
+) -> Tuple[Vec, float]:
+    """
+    Exact analytical greedy PST allocation for a single overloaded branch without
+    secondary constraints (matches the LP optimum order by effort per MW relieved).
+
+    :return: (dtau_rad, delta_p_mw)
+    """
+    n_pst = len(pst_lb)
+    ov = abs(p_c) - p_limit
+    if ov <= 0.0 or n_pst == 0:
+        return np.zeros(n_pst, dtype=float), 0.0
+
+    sgn = 1.0 if p_c > 0.0 else -1.0
+    eff_w = _pst_effort_weights(pst_k_mw, scale=1e-5)
+    signed_sens = sgn * psdf_row
+
+    helpful: list[tuple[float, int, float, float]] = []
+    for p in range(n_pst):
+        sv = float(signed_sens[p])
+        if sv < -1e-12:
+            headroom = max(0.0, float(pst_ub[p]))
+            direction = 1.0
+        elif sv > 1e-12:
+            headroom = max(0.0, -float(pst_lb[p]))
+            direction = -1.0
+        else:
+            continue
+        if headroom > 1e-12:
+            gain = abs(sv)
+            helpful.append((float(eff_w[p]) / gain, p, direction, headroom))
+
+    if not helpful:
+        return np.zeros(n_pst, dtype=float), 0.0
+
+    helpful.sort(key=lambda item: item[0])
+    dtau = np.zeros(n_pst, dtype=float)
+    rem_ov = ov
+    for _, p, direction, headroom in helpful:
+        gain = abs(float(signed_sens[p]))
+        max_rel = gain * headroom
+        if max_rel <= rem_ov:
+            dtau[p] = direction * headroom
+            rem_ov -= max_rel
+        else:
+            dtau[p] = direction * (rem_ov / gain)
+            rem_ov = 0.0
+            break
+
+    return dtau, float(psdf_row @ dtau)
+
+
 def solve_corrective_pst(
         prim_psdf: Mat,
         prim_p_c: Vec,
@@ -517,14 +623,17 @@ def solve_corrective_pst(
         return np.zeros(n_pst, dtype=float), np.zeros(n_prim, dtype=float), True
 
     n_cols = 2 * n_pst + n_prim
-    bounds = (
-        [(0.0, max(0.0, float(ub))) for ub in pst_ub]
-        + [(0.0, max(0.0, -float(lb))) for lb in pst_lb]
-        + [
-            (0.0, float(s_prim_max[r]) if s_prim_max is not None and np.isfinite(s_prim_max[r]) else None)
-            for r in range(n_prim)
-        ]
+    lb_pst = np.zeros(n_cols, dtype=float)
+    ub_slack = (
+        np.where(np.isfinite(s_prim_max), s_prim_max, np.inf).astype(float)
+        if s_prim_max is not None
+        else np.full(n_prim, np.inf, dtype=float)
     )
+    ub_pst = np.concatenate([
+        np.maximum(0.0, pst_ub),
+        np.maximum(0.0, -pst_lb),
+        ub_slack,
+    ])
 
     c = np.zeros(n_cols, dtype=float)
     eff_w = _pst_effort_weights(pst_k_mw, scale=1e-5)
@@ -568,18 +677,18 @@ def solve_corrective_pst(
             a_parts.append(a_sec)
             b_parts.append(b_sec)
 
-        res = linprog(
+        ok, x_sol = _solve_lp_ub(
             c=c,
-            A_ub=np.vstack(a_parts),
+            a_ub=np.vstack(a_parts),
             b_ub=np.concatenate(b_parts),
-            bounds=bounds,
-            method="highs",
+            lb=lb_pst,
+            ub=ub_pst,
         )
-        if not res.success:
+        if not ok:
             dtau_best = np.zeros(n_pst, dtype=float)
             break
 
-        dtau = np.clip(res.x[:n_pst] - res.x[n_pst:2 * n_pst], pst_lb, pst_ub)
+        dtau = np.clip(x_sol[:n_pst] - x_sol[n_pst:2 * n_pst], pst_lb, pst_ub)
         dtau_best = dtau
         if not has_sec:
             return dtau, prim_psdf @ dtau, True
@@ -641,11 +750,12 @@ def solve_simultaneous_srap_with_pst(
         return solved_mask, relief, np.zeros(n_cand, dtype=float), dtau, bool(np.all(solved_mask))
 
     n_ctrl = n_cand + 2 * n_pst
-    bounds_ctrl = (
-        [(0.0, float(av)) for av in cand_avail]
-        + [(0.0, max(0.0, float(ub))) for ub in pst_ub]
-        + [(0.0, max(0.0, -float(lb))) for lb in pst_lb]
-    )
+    lb_ctrl = np.zeros(n_ctrl, dtype=float)
+    ub_ctrl = np.concatenate([
+        np.asarray(cand_avail, dtype=float),
+        np.maximum(0.0, pst_ub),
+        np.maximum(0.0, -pst_lb),
+    ])
     has_sec = sec_ptdf is not None and sec_p_c is not None and sec_p_limit is not None and len(sec_p_c) > 0
     eff_sec_lim = np.maximum(sec_p_limit, np.abs(sec_p_c)) if has_sec else None
 
@@ -687,18 +797,18 @@ def solve_simultaneous_srap_with_pst(
             a_parts.append(a_sec)
             b_parts.append(b_sec)
 
-        res = linprog(
+        ok, x_sol = _solve_lp_ub(
             c=c_p1,
-            A_ub=np.vstack(a_parts),
+            a_ub=np.vstack(a_parts),
             b_ub=np.concatenate(b_parts),
-            bounds=bounds_ctrl,
-            method="highs",
+            lb=lb_ctrl,
+            ub=ub_ctrl,
         )
-        if not res.success:
+        if not ok:
             break
 
-        u = np.clip(res.x[:n_cand], 0.0, cand_avail)
-        dtau = np.clip(res.x[n_cand:n_cand + n_pst] - res.x[n_cand + n_pst:], pst_lb, pst_ub)
+        u = np.clip(x_sol[:n_cand], 0.0, cand_avail)
+        dtau = np.clip(x_sol[n_cand:n_cand + n_pst] - x_sol[n_cand + n_pst:], pst_lb, pst_ub)
         if not has_sec:
             relief = prim_ptdf @ u - prim_psdf @ dtau
             return np.ones(n_prim, dtype=bool), relief, u, dtau, True
@@ -755,21 +865,23 @@ def solve_simultaneous_srap_with_pst(
             a_parts.append(a_sec_p2)
             b_parts.append(b_sec_p2)
 
-        bounds_p2 = bounds_ctrl + [(0.0, None)] * (n_prim + n_act_sec)
-        res2 = linprog(
+        n_slack_p2 = n_prim + n_act_sec
+        lb_p2 = np.concatenate([lb_ctrl, np.zeros(n_slack_p2, dtype=float)])
+        ub_p2 = np.concatenate([ub_ctrl, np.full(n_slack_p2, np.inf, dtype=float)])
+        ok2, x_sol2 = _solve_lp_ub(
             c=c_p2,
-            A_ub=np.vstack(a_parts),
+            a_ub=np.vstack(a_parts),
             b_ub=np.concatenate(b_parts),
-            bounds=bounds_p2,
-            method="highs",
+            lb=lb_p2,
+            ub=ub_p2,
         )
-        if not res2.success:
+        if not ok2:
             u_best = np.zeros(n_cand, dtype=float)
             dtau_best = np.zeros(n_pst, dtype=float)
             break
 
-        u_cand = np.clip(res2.x[:n_cand], 0.0, cand_avail)
-        dtau_cand = np.clip(res2.x[n_cand:n_cand + n_pst] - res2.x[n_cand + n_pst:n_ctrl], pst_lb, pst_ub)
+        u_cand = np.clip(x_sol2[:n_cand], 0.0, cand_avail)
+        dtau_cand = np.clip(x_sol2[n_cand:n_cand + n_pst] - x_sol2[n_cand + n_pst:n_ctrl], pst_lb, pst_ub)
         if not has_sec:
             u_best = u_cand
             dtau_best = dtau_cand
